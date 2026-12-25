@@ -5,8 +5,11 @@ import { dirname, join } from "node:path";
 import { createCanvas, loadImage, type Image } from "@napi-rs/canvas";
 import { fetchCoverBuffer } from "./assets";
 import { CHANNELS, SAMPLE_RATE, writeSilentPcm } from "./audio";
+import { buildVideoEncoderArgs, type VideoEncoderId } from "./ffmpeg-encoder";
 import { ensureFontsLoaded } from "./fonts";
 import { buildSlideFrameCanvas } from "./layout";
+import { loadSkinPack } from "./skin-loader";
+import type { LoadedSkin } from "./skin-types";
 import type { B50Data, SlideCardConfig } from "./types";
 
 async function renderSingleSlideMp4(opts: {
@@ -17,6 +20,9 @@ async function renderSingleSlideMp4(opts: {
   slide?: SlideCardConfig;
   kind: "op" | "ed";
   preset?: string;
+  encoder?: VideoEncoderId | string;
+  hwaccel?: string;
+  loadedSkin?: LoadedSkin;
 }): Promise<void> {
   const { width, height, fps } = opts.data.settings;
   await mkdir(dirname(opts.outputPath), { recursive: true });
@@ -28,9 +34,15 @@ async function renderSingleSlideMp4(opts: {
     height,
     opts.slide,
     opts.kind,
+    opts.loadedSkin,
   );
   const tempPcmPath = join(dirname(opts.outputPath), `.tmp_slide_${process.pid}_${Date.now()}.pcm`);
   await writeSilentPcm(tempPcmPath, opts.durationSec);
+
+  const { args: videoEncoderArgs } = buildVideoEncoderArgs({
+    encoder: opts.encoder ?? opts.hwaccel,
+    preset: opts.preset ?? "veryfast",
+  });
 
   const ffmpegArgs = [
     "-y",
@@ -55,14 +67,7 @@ async function renderSingleSlideMp4(opts: {
     String(CHANNELS),
     "-i",
     tempPcmPath,
-    "-c:v",
-    "libx264",
-    "-preset",
-    opts.preset ?? "veryfast",
-    "-crf",
-    "20",
-    "-pix_fmt",
-    "yuv420p",
+    ...videoEncoderArgs,
     "-c:a",
     "aac",
     "-b:a",
@@ -118,9 +123,21 @@ async function renderSingleSlideMp4(opts: {
 export async function renderIntroAndOutroClips(opts: {
   data: B50Data;
   outDir: string;
+  assetRoot?: string;
   preset?: string;
+  encoder?: VideoEncoderId | string;
+  hwaccel?: string;
+  loadedSkin?: LoadedSkin;
 }): Promise<string[]> {
   ensureFontsLoaded();
+  const loadedSkin =
+    opts.loadedSkin ??
+    (await loadSkinPack({
+      assetRoot: opts.assetRoot ?? process.cwd(),
+      skin: opts.data.skin,
+      theme: opts.data.theme,
+    }));
+
   const entries = [...opts.data.b15, ...opts.data.b35];
   const covers = new Map<number, Image>();
   const queue = [...entries];
@@ -151,6 +168,9 @@ export async function renderIntroAndOutroClips(opts: {
       durationSec: opts.data.settings.introDurationSec || 5,
       kind: "op",
       preset: opts.preset,
+      encoder: opts.encoder,
+      hwaccel: opts.hwaccel,
+      loadedSkin,
     });
     outputs.push(out);
   } else {
@@ -165,6 +185,9 @@ export async function renderIntroAndOutroClips(opts: {
         slide,
         kind: "op",
         preset: opts.preset,
+        encoder: opts.encoder,
+        hwaccel: opts.hwaccel,
+        loadedSkin,
       });
       outputs.push(out);
     }
@@ -182,6 +205,9 @@ export async function renderIntroAndOutroClips(opts: {
       slide,
       kind: "ed",
       preset: opts.preset,
+      encoder: opts.encoder,
+      hwaccel: opts.hwaccel,
+      loadedSkin,
     });
     outputs.push(out);
   }

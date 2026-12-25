@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.73",
+    "jszip": "^3.10.2",
     "ts-pattern": "^5.9.0"
   },
   "devDependencies": {

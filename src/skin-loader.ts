@@ -1,0 +1,337 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, posix, resolve } from "node:path";
+import { GlobalFonts, loadImage } from "@napi-rs/canvas";
+import JSZip from "jszip";
+import {
+  DEFAULT_SKIN_FONT_NUM,
+  DEFAULT_SKIN_FONT_SANS,
+  getBuiltinSkinManifest,
+  normalizeSkinManifest,
+} from "./skin-renderer";
+import type {
+  LoadedSkin,
+  SkinDrawableImage,
+  SkinLoadedAssets,
+  SkinManifest,
+  SkinSource,
+} from "./skin-types";
+import type { B50ThemeConfig } from "./types";
+
+const registeredFontKeys = new Set<string>();
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg"]);
+
+function isSafeRelativePath(rel: string): boolean {
+  const normalized = posix.normalize(rel.replace(/\\/g, "/"));
+  if (!normalized || normalized.startsWith("/") || normalized.startsWith("..")) return false;
+  return true;
+}
+
+function sanitizeFontFamilyName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function registerSkinFontBuffer(buf: Buffer, familyName: string): string | null {
+  try {
+    const hash = createHash("sha1").update(buf).digest("hex").slice(0, 10);
+    const uniqueFamily = `${sanitizeFontFamilyName(familyName)}_${hash}`;
+    if (!registeredFontKeys.has(uniqueFamily)) {
+      GlobalFonts.register(buf, uniqueFamily);
+      registeredFontKeys.add(uniqueFamily);
+    }
+    return uniqueFamily;
+  } catch (err) {
+    console.warn(`[SkinLoader] Failed to register font ${familyName}: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+async function decodeImageBuffer(buf: Buffer | null, label: string): Promise<SkinDrawableImage | null> {
+  if (!buf || buf.length === 0) return null;
+  try {
+    const img = await loadImage(buf);
+    return img as unknown as SkinDrawableImage;
+  } catch (err) {
+    console.warn(`[SkinLoader] Failed to decode image ${label}: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+interface SkinArchiveReader {
+  readBytes(relPath: string): Promise<Buffer | null>;
+  listDir(relDir: string): Promise<string[]>;
+}
+
+function createDirReader(rootDir: string): SkinArchiveReader {
+  return {
+    async readBytes(relPath: string): Promise<Buffer | null> {
+      if (!isSafeRelativePath(relPath)) return null;
+      const fullPath = join(rootDir, ...relPath.replace(/\\/g, "/").split("/"));
+      if (!existsSync(fullPath)) return null;
+      try {
+        const st = await stat(fullPath);
+        if (!st.isFile()) return null;
+        return await readFile(fullPath);
+      } catch {
+        return null;
+      }
+    },
+    async listDir(relDir: string): Promise<string[]> {
+      if (!isSafeRelativePath(relDir)) return [];
+      const cleaned = relDir.replace(/\\/g, "/").replace(/\/+$/, "");
+      const fullDir = join(rootDir, ...cleaned.split("/"));
+      if (!existsSync(fullDir)) return [];
+      try {
+        const entries = await readdir(fullDir, { withFileTypes: true });
+        return entries
+          .filter((e) => e.isFile())
+          .map((e) => `${cleaned}/${e.name}`);
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
+async function createZipReader(zipBuf: Buffer): Promise<SkinArchiveReader> {
+  const zip = await JSZip.loadAsync(zipBuf);
+
+  // Detect optional single top-level wrapper folder (e.g. "my-skin/skin.json")
+  let prefix = "";
+  if (!zip.file("skin.json")) {
+    const manifestEntry = Object.keys(zip.files).find(
+      (k) => !zip.files[k].dir && (k === "skin.json" || k.endsWith("/skin.json")),
+    );
+    if (manifestEntry) {
+      prefix = manifestEntry.slice(0, manifestEntry.length - "skin.json".length);
+    }
+  }
+
+  return {
+    async readBytes(relPath: string): Promise<Buffer | null> {
+      if (!isSafeRelativePath(relPath)) return null;
+      const normalized = posix.normalize(relPath.replace(/\\/g, "/")).replace(/^\/+/, "");
+      const entry = zip.file(prefix + normalized) ?? zip.file(normalized);
+      if (!entry || entry.dir) return null;
+      try {
+        return await entry.async("nodebuffer");
+      } catch {
+        return null;
+      }
+    },
+    async listDir(relDir: string): Promise<string[]> {
+      if (!isSafeRelativePath(relDir)) return [];
+      const cleaned = posix.normalize(relDir.replace(/\\/g, "/")).replace(/^\/+|\/+$/g, "");
+      const targetPrefix = prefix + cleaned + "/";
+      const out: string[] = [];
+      for (const [key, entry] of Object.entries(zip.files)) {
+        if (entry.dir) continue;
+        if (!key.startsWith(targetPrefix)) continue;
+        const remainder = key.slice(targetPrefix.length);
+        if (!remainder || remainder.includes("/")) continue;
+        out.push(`${cleaned}/${remainder}`);
+      }
+      return out;
+    },
+  };
+}
+
+async function hydrateSkinFromReader(
+  reader: SkinArchiveReader,
+  fallbackPreset: string,
+  sourceLabel: string,
+): Promise<LoadedSkin> {
+  const manifestBuf = await reader.readBytes("skin.json");
+  let rawManifest: Partial<SkinManifest> | null = null;
+  if (manifestBuf) {
+    rawManifest = JSON.parse(manifestBuf.toString("utf8")) as Partial<SkinManifest>;
+  }
+  const manifest = normalizeSkinManifest(rawManifest, fallbackPreset);
+  const assets: SkinLoadedAssets = {};
+
+  // 1. Load optional images concurrently
+  const [bgImg, overlayImg, cardBgImg, commentBgImg, jacketFrameImg, stageBezelImg] = await Promise.all([
+    manifest.background.image
+      ? reader.readBytes(manifest.background.image).then((b) => decodeImageBuffer(b, manifest.background.image!))
+      : Promise.resolve(null),
+    manifest.background.overlayImage
+      ? reader
+          .readBytes(manifest.background.overlayImage)
+          .then((b) => decodeImageBuffer(b, manifest.background.overlayImage!))
+      : Promise.resolve(null),
+    manifest.slots.scoreCard?.bgImage
+      ? reader
+          .readBytes(manifest.slots.scoreCard.bgImage)
+          .then((b) => decodeImageBuffer(b, manifest.slots.scoreCard!.bgImage!))
+      : Promise.resolve(null),
+    manifest.slots.commentBox?.bgImage
+      ? reader
+          .readBytes(manifest.slots.commentBox.bgImage)
+          .then((b) => decodeImageBuffer(b, manifest.slots.commentBox!.bgImage!))
+      : Promise.resolve(null),
+    manifest.slots.jacket?.frameImage
+      ? reader
+          .readBytes(manifest.slots.jacket.frameImage)
+          .then((b) => decodeImageBuffer(b, manifest.slots.jacket!.frameImage!))
+      : Promise.resolve(null),
+    manifest.chartStage.bezelImage
+      ? reader
+          .readBytes(manifest.chartStage.bezelImage)
+          .then((b) => decodeImageBuffer(b, manifest.chartStage.bezelImage!))
+      : Promise.resolve(null),
+  ]);
+
+  if (bgImg) assets.bgImage = bgImg;
+  if (overlayImg) assets.overlayImage = overlayImg;
+  if (cardBgImg) assets.cardBgImage = cardBgImg;
+  if (commentBgImg) assets.commentBgImage = commentBgImg;
+  if (jacketFrameImg) assets.jacketFrameImage = jacketFrameImg;
+  if (stageBezelImg) assets.stageBezelImage = stageBezelImg;
+
+  // 2. Load custom badges from badge image directory
+  const badgeDirs = new Set<string>();
+  if (manifest.slots.rankBadge?.imageDir) badgeDirs.add(manifest.slots.rankBadge.imageDir);
+  if (manifest.slots.statusBadges?.imageDir) badgeDirs.add(manifest.slots.statusBadges.imageDir);
+  badgeDirs.add("assets/badges");
+
+  const badges: Record<string, SkinDrawableImage> = {};
+  for (const dir of badgeDirs) {
+    const files = await reader.listDir(dir);
+    await Promise.all(
+      files.map(async (filePath) => {
+        const ext = extname(filePath).toLowerCase();
+        if (!IMAGE_EXTS.has(ext)) return;
+        const token = basename(filePath, ext).toUpperCase();
+        if (badges[token]) return;
+        const buf = await reader.readBytes(filePath);
+        const img = await decodeImageBuffer(buf, filePath);
+        if (img) {
+          badges[token] = img;
+        }
+      }),
+    );
+  }
+  if (Object.keys(badges).length > 0) {
+    assets.badges = badges;
+  }
+
+  // 3. Register custom fonts if bundled in skin pack
+  const fontFamilies: { sans?: string; number?: string } = {};
+  if (manifest.fonts?.sans) {
+    const buf = await reader.readBytes(manifest.fonts.sans);
+    if (buf) {
+      const fam = registerSkinFontBuffer(buf, `Skin_${manifest.id}_Sans`);
+      if (fam) fontFamilies.sans = `"${fam}", ${DEFAULT_SKIN_FONT_SANS}`;
+    }
+  }
+  if (manifest.fonts?.number) {
+    const buf = await reader.readBytes(manifest.fonts.number);
+    if (buf) {
+      const fam = registerSkinFontBuffer(buf, `Skin_${manifest.id}_Num`);
+      if (fam) fontFamilies.number = `"${fam}", ${DEFAULT_SKIN_FONT_NUM}`;
+    }
+  }
+  if (fontFamilies.sans || fontFamilies.number) {
+    assets.fontFamilies = fontFamilies;
+  }
+
+  return { manifest, assets, sourceLabel };
+}
+
+async function downloadRemoteSkinZip(url: string, cacheDir: string): Promise<Buffer> {
+  await mkdir(cacheDir, { recursive: true });
+  const hash = createHash("sha256").update(url).digest("hex").slice(0, 24);
+  const cachePath = join(cacheDir, `${hash}.zip`);
+  if (existsSync(cachePath)) {
+    return readFile(cachePath);
+  }
+
+  const res = await fetch(url, {
+    headers: { "User-Agent": "maimai-b50-video-template/1.0" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} fetching skin pack from ${url}`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 22) {
+    throw new Error(`Invalid zip skin pack from ${url} (${buf.length} bytes)`);
+  }
+  await writeFile(cachePath, buf);
+  return buf;
+}
+
+export interface LoadSkinOptions {
+  /** Project root where `skins/` and `.cache/skins/` live (defaults to process.cwd()) */
+  assetRoot?: string;
+  /** Declarative skin reference from b50.json or CLI */
+  skin?: SkinSource;
+  /** Legacy theme preset fallback (dark-neon | frost-glass | arcade-prism) */
+  theme?: B50ThemeConfig;
+}
+
+/**
+ * Node-side Skin Pack v1 loader.
+ * Resolution priority:
+ * 1. `skin.localPath` (local folder or `.zip` archive)
+ * 2. `skin.url` (remote `https://.../skin.zip`, cached in `.cache/skins/`)
+ * 3. `skin.id` -> `skins/<id>/` directory
+ * 4. `theme.preset` -> `skins/<preset>/` directory
+ * 5. Built-in in-memory fallback manifest (`getBuiltinSkinManifest`)
+ */
+export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSkin> {
+  const assetRoot = opts.assetRoot ? resolve(opts.assetRoot) : process.cwd();
+  const fallbackPreset = opts.skin?.id || opts.theme?.preset || "dark-neon";
+  const skin = opts.skin;
+
+  // 1. Local path (folder or .zip)
+  if (skin?.localPath && skin.localPath.trim()) {
+    const resolvedPath = isAbsolute(skin.localPath)
+      ? skin.localPath
+      : resolve(assetRoot, skin.localPath);
+    if (existsSync(resolvedPath)) {
+      const st = await stat(resolvedPath);
+      if (st.isDirectory()) {
+        return hydrateSkinFromReader(createDirReader(resolvedPath), fallbackPreset, `local-dir:${resolvedPath}`);
+      }
+      if (st.isFile() && resolvedPath.toLowerCase().endsWith(".zip")) {
+        const buf = await readFile(resolvedPath);
+        const reader = await createZipReader(buf);
+        return hydrateSkinFromReader(reader, fallbackPreset, `local-zip:${resolvedPath}`);
+      }
+    } else {
+      console.warn(`[SkinLoader] Local skin path not found: ${resolvedPath}, falling back.`);
+    }
+  }
+
+  // 2. Remote URL (.zip) with .cache/skins/ caching
+  if (skin?.url && /^https?:\/\//i.test(skin.url.trim())) {
+    const url = skin.url.trim();
+    try {
+      const cacheDir = join(assetRoot, ".cache", "skins");
+      const zipBuf = await downloadRemoteSkinZip(url, cacheDir);
+      const reader = await createZipReader(zipBuf);
+      return hydrateSkinFromReader(reader, fallbackPreset, `remote-zip:${url}`);
+    } catch (err) {
+      console.warn(`[SkinLoader] Failed to load remote skin ${url}: ${(err as Error).message}, falling back.`);
+    }
+  }
+
+  // 3 & 4. Built-in folder under skins/<id>/
+  const skinId = (skin?.id || opts.theme?.preset || "dark-neon").trim();
+  const safeId = skinId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (safeId) {
+    const builtinDir = join(assetRoot, "skins", safeId);
+    if (existsSync(join(builtinDir, "skin.json"))) {
+      return hydrateSkinFromReader(createDirReader(builtinDir), safeId, `builtin:${safeId}`);
+    }
+  }
+
+  // 5. Pure in-memory fallback (guarantees zero failures even if skins/ dir is absent)
+  return {
+    manifest: getBuiltinSkinManifest(fallbackPreset),
+    assets: {},
+    sourceLabel: `fallback:${fallbackPreset}`,
+  };
+}

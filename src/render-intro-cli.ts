@@ -6,6 +6,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const data = await loadB50Data(args);
   const outDir = resolve(process.cwd(), args["out-dir"] || "out/clips");
+  const encoder = args.encoder || args.hwaccel;
 
   const t0 = Date.now();
   console.log(
@@ -14,7 +15,9 @@ async function main() {
   const outputs = await renderIntroAndOutroClips({
     data,
     outDir,
+    assetRoot: process.cwd(),
     preset: args.preset || "veryfast",
+    encoder,
   });
   console.log(`[RenderIntro] Done in ${((Date.now() - t0) / 1000).toFixed(1)}s -> ${outputs.join(", ")}`);
 }

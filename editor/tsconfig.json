@@ -12,6 +12,8 @@
       "@engine": ["../vendor/maimai-chart-engine/src/index.ts"],
       "@shared-types": ["../src/types.ts"],
       "@shared-highlight": ["../src/highlight.ts"],
+      "@skin-types": ["../src/skin-types.ts"],
+      "@skin-renderer": ["../src/skin-renderer.ts"],
       "ts-pattern": ["./node_modules/ts-pattern"]
     }
   },

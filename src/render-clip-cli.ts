@@ -17,6 +17,7 @@ async function main() {
   const outDir = resolve(process.cwd(), args["out-dir"] || "out/clips");
   const outputPath = join(outDir, item.clipFileName);
   const ffmpegThreads = args["ffmpeg-threads"] ? Number(args["ffmpeg-threads"]) : undefined;
+  const encoder = args.encoder || args.hwaccel;
 
   console.log(
     `[RenderClip] Rendering #${item.orderIndex}/${items.length}: ${item.entry.section.toUpperCase()} #${item.entry.rank} - ${item.entry.title} (${item.entry.detailLevel})`,
@@ -28,10 +29,12 @@ async function main() {
     user: data.user,
     settings: data.settings,
     theme: data.theme,
+    skin: data.skin,
     orderIndex: item.orderIndex,
     totalCount: items.length,
     outputPath,
     preset: args.preset || "veryfast",
+    encoder,
     ffmpegThreads,
   });
 

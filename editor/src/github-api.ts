@@ -1,9 +1,29 @@
+export const GITHUB_APP_CLIENT_ID = "Iv23liz0GTs2sD1B2CUc";
 const TEMPLATE_OWNER = "bakapiano";
 const TEMPLATE_REPO = "maimai-b50-video-template";
 
 export interface GitHubUser {
   login: string;
   avatar_url: string;
+}
+
+export interface GitHubRepoItem {
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+  html_url: string;
+  default_branch: string;
+  pushed_at: string;
+}
+
+export function buildGitHubOAuthUrl(redirectUri: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: GITHUB_APP_CLIENT_ID,
+    redirect_uri: redirectUri,
+    state,
+  });
+  return `https://github.com/login/oauth/authorize?${params.toString()}`;
 }
 
 export interface GitHubRunInfo {
@@ -40,6 +60,16 @@ export async function getGitHubUser(token: string): Promise<GitHubUser> {
   const res = await fetch("https://api.github.com/user", { headers: ghHeaders(token) });
   if (!res.ok) throw new Error(`GitHub 鉴权失败 (HTTP ${res.status})`);
   return res.json();
+}
+
+export async function listUserRepos(token: string): Promise<GitHubRepoItem[]> {
+  const res = await fetch(
+    "https://api.github.com/user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator",
+    { headers: ghHeaders(token) },
+  );
+  if (!res.ok) return [];
+  const list = (await res.json()) as GitHubRepoItem[];
+  return Array.isArray(list) ? list : [];
 }
 
 export async function ensureRepoFromTemplate(

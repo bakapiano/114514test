@@ -6,6 +6,7 @@ import {
   type B50Data,
   type B50RenderSettings,
   type B50ThemeConfig,
+  type SkinSource,
 } from "./types";
 
 export function parseArgs(argv: string[]): Record<string, string> {
@@ -58,6 +59,17 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     ...(parsed.theme ?? {}),
   };
 
+  // Merge Skin Pack v1 reference (CLI overrides > b50.json > undefined -> falls back to theme.preset)
+  let skin: SkinSource | undefined = parsed.skin ? { ...parsed.skin } : undefined;
+  if (args.skin || args["skin-url"] || args["skin-path"]) {
+    skin = {
+      ...(skin ?? {}),
+      ...(args.skin ? { id: args.skin } : {}),
+      ...(args["skin-url"] ? { url: args["skin-url"] } : {}),
+      ...(args["skin-path"] ? { localPath: args["skin-path"] } : {}),
+    };
+  }
+
   if (args.width) settings.width = Number(args.width) || settings.width;
   if (args.height) settings.height = Number(args.height) || settings.height;
   if (args.fps) settings.fps = Number(args.fps) || settings.fps;
@@ -70,6 +82,7 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     user: parsed.user,
     settings,
     theme,
+    ...(skin ? { skin } : {}),
     opSlides: parsed.opSlides ?? [],
     edSlides: parsed.edSlides ?? [],
     b15: parsed.b15,

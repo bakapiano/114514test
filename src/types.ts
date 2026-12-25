@@ -1,3 +1,6 @@
+import type { SkinSource } from "./skin-types";
+
+export type { SkinSource };
 export type MirrorModeOption = "none" | "horizontal" | "vertical" | "rotate180";
 export type ThemePresetId = "dark-neon" | "frost-glass" | "arcade-prism";
 
@@ -81,6 +84,8 @@ export interface B50Data {
   user: B50User;
   settings: B50RenderSettings;
   theme?: B50ThemeConfig;
+  /** Declarative Skin Pack v1 reference (built-in id, remote .zip url, or localPath) */
+  skin?: SkinSource;
   opSlides?: SlideCardConfig[];
   edSlides?: SlideCardConfig[];
   b15: B50Entry[];

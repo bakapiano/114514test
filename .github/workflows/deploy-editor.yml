@@ -6,8 +6,11 @@ on:
     paths:
       - "editor/**"
       - "vendor/**"
+      - "skins/**"
       - "src/types.ts"
       - "src/highlight.ts"
+      - "src/skin-types.ts"
+      - "src/skin-renderer.ts"
       - "data/b50.json"
       - ".github/workflows/deploy-editor.yml"
   workflow_dispatch:

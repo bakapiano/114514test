@@ -35,13 +35,13 @@ async function getLxnsCatalog() {
 }
 
 export function normalizeB50Json(raw: unknown): B50Data {
-  const parsed = raw as Partial<B50Data>;
+  const parsed = raw as Partial<B50Data> & { skin?: unknown };
   if (!parsed || !parsed.user || !Array.isArray(parsed.b15) || !Array.isArray(parsed.b35)) {
     throw new Error("JSON 格式无效：缺少 user / b15 / b35 字段");
   }
   const b15Sum = parsed.b15.reduce((s, x) => s + (Number(x.rating) || 0), 0);
   const b35Sum = parsed.b35.reduce((s, x) => s + (Number(x.rating) || 0), 0);
-  return {
+  const result: B50Data = {
     schemaVersion: 2,
     generatedAt: parsed.generatedAt || new Date().toISOString(),
     user: {
@@ -57,6 +57,10 @@ export function normalizeB50Json(raw: unknown): B50Data {
     b15: parsed.b15,
     b35: parsed.b35,
   };
+  if (parsed.skin && typeof parsed.skin === "object") {
+    (result as B50Data & { skin?: unknown }).skin = parsed.skin;
+  }
+  return result;
 }
 
 export async function importFromUrl(url: string): Promise<B50Data> {
@@ -177,29 +181,41 @@ export async function importFromDivingFish(
  * Import B50 from Lxns (落雪查分器).
  * Supports Personal API Token (`X-User-Token`) or Developer Token (`Authorization`), or custom proxy.
  */
-export async function importFromLxns(
-  opts: { friendCode?: string; userToken?: string; proxyUrl?: string },
-): Promise<B50Data> {
+export async function importFromLxns(opts: {
+  friendCode?: string;
+  userToken?: string;
+  proxyUrl?: string;
+  defaultEndpoint?: string;
+}): Promise<B50Data> {
   const headers: Record<string, string> = {};
   let url = "";
 
   if (opts.proxyUrl?.trim()) {
-    url = opts.proxyUrl.trim().replace("{friendCode}", encodeURIComponent(opts.friendCode?.trim() || ""));
+    url = opts.proxyUrl
+      .trim()
+      .replace("{friendCode}", encodeURIComponent(opts.friendCode?.trim() || ""));
+    if (opts.userToken?.trim()) {
+      headers["X-User-Token"] = opts.userToken.trim();
+    }
   } else if (opts.userToken?.trim()) {
-    url = "https://maimai.lxns.net/api/v0/user/maimai/player/bests";
+    const base = opts.defaultEndpoint?.trim() || "https://maimai.lxns.net/api/v0/user/maimai/player/bests";
+    url = opts.friendCode?.trim()
+      ? `${base}${base.includes("?") ? "&" : "?"}friendCode=${encodeURIComponent(opts.friendCode.trim())}`
+      : base;
     headers["X-User-Token"] = opts.userToken.trim();
   } else {
-    throw new Error("请填写落雪个人 API 密钥（X-User-Token）或配置你的落雪代理地址");
+    throw new Error("请填写落雪个人 API 密钥（X-User-Token）或配置自定义落雪代理地址");
   }
 
   let res: Response;
   try {
     res = await fetch(url, { headers });
   } catch {
-    throw new Error("请求落雪 API 失败（可能受 CORS 或网络限制）。");
+    throw new Error("请求落雪 API 失败（可能受网络或代理连接限制）。");
   }
   if (!res.ok) {
-    throw new Error(`落雪查分器返回 HTTP ${res.status}`);
+    const msg = await res.text().catch(() => "");
+    throw new Error(`落雪查分器返回 HTTP ${res.status}${msg ? `: ${msg.slice(0, 120)}` : ""}`);
   }
 
   const json = (await res.json()) as {

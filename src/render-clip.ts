@@ -12,10 +12,13 @@ import {
 } from "../vendor/maimai-chart-engine/src/index";
 import { fetchCoverBuffer, fetchMusicAudio, fetchSimaiChart } from "./assets";
 import { CHANNELS, SAMPLE_RATE, renderMixedClipAudio } from "./audio";
+import { buildVideoEncoderArgs, type ResolvedVideoEncoder, type VideoEncoderId } from "./ffmpeg-encoder";
 import { ensureFontsLoaded } from "./fonts";
 import { selectHighlightWindow, type ClipWindow } from "./highlight";
-import { buildClipStaticBackdrop, drawProgressBar } from "./layout";
+import { buildClipStaticBackdrop, drawClipForeground } from "./layout";
 import { installCanvasShims } from "./shim";
+import { loadSkinPack } from "./skin-loader";
+import type { LoadedSkin, SkinSource } from "./skin-types";
 import {
   DEFAULT_THEME,
   type B50Entry,
@@ -33,6 +36,8 @@ export interface RenderClipResult {
   elapsedMs: number;
   fpsAchieved: number;
   musicStartSec: number;
+  encoder: ResolvedVideoEncoder;
+  skinId: string;
 }
 
 export async function renderSingleClip(opts: {
@@ -41,10 +46,14 @@ export async function renderSingleClip(opts: {
   user: B50User;
   settings: B50RenderSettings;
   theme?: B50ThemeConfig;
+  skin?: SkinSource;
+  loadedSkin?: LoadedSkin;
   orderIndex: number;
   totalCount: number;
   outputPath: string;
   preset?: string;
+  encoder?: VideoEncoderId | string;
+  hwaccel?: string;
   ffmpegThreads?: number;
 }): Promise<RenderClipResult> {
   const t0 = Date.now();
@@ -64,11 +73,14 @@ export async function renderSingleClip(opts: {
 
   await mkdir(dirname(opts.outputPath), { recursive: true });
 
-  // 1. Fetch chart, music, cover concurrently
-  const [simaiText, musicPath, coverBuf] = await Promise.all([
+  // 1. Fetch chart, music, cover, and skin pack concurrently
+  const [simaiText, musicPath, coverBuf, loadedSkin] = await Promise.all([
     fetchSimaiChart(opts.entry.lxnsChartId),
     fetchMusicAudio(opts.entry.lxnsMusicId),
     fetchCoverBuffer(opts.entry),
+    opts.loadedSkin
+      ? Promise.resolve(opts.loadedSkin)
+      : loadSkinPack({ assetRoot: opts.assetRoot, skin: opts.skin, theme }),
   ]);
 
   // 2. Parse simai chart (chartIndex 0..4 => Simai ChartDifficulty 2..6)
@@ -109,7 +121,7 @@ export async function renderSingleClip(opts: {
     outputPcmPath: tempPcmPath,
   });
 
-  // 5. Render static backdrop + left score card + comment box once
+  // 5. Render static backdrop + left score card + comment box once via Skin Pack v1
   const { canvas: bgCanvas, metrics } = await buildClipStaticBackdrop(
     opts.entry,
     opts.user,
@@ -119,6 +131,7 @@ export async function renderSingleClip(opts: {
     width,
     height,
     theme,
+    loadedSkin,
   );
 
   // 6. Setup offscreen MainRenderer on its own square canvas
@@ -148,6 +161,12 @@ export async function renderSingleClip(opts: {
   }
 
   // 7. Spawn FFmpeg receiving raw RGBA frames on stdin + mixed stereo f32le audio
+  const { encoder: resolvedEncoder, args: videoEncoderArgs } = buildVideoEncoderArgs({
+    encoder: opts.encoder ?? opts.hwaccel,
+    preset: opts.preset ?? "veryfast",
+    ffmpegThreads: opts.ffmpegThreads,
+  });
+
   const ffmpegArgs = [
     "-y",
     "-hide_banner",
@@ -171,15 +190,7 @@ export async function renderSingleClip(opts: {
     String(CHANNELS),
     "-i",
     tempPcmPath,
-    "-c:v",
-    "libx264",
-    "-preset",
-    opts.preset ?? "veryfast",
-    "-crf",
-    "20",
-    "-pix_fmt",
-    "yuv420p",
-    ...(opts.ffmpegThreads ? ["-threads", String(opts.ffmpegThreads)] : []),
+    ...videoEncoderArgs,
     "-c:a",
     "aac",
     "-b:a",
@@ -221,24 +232,25 @@ export async function renderSingleClip(opts: {
         renderer.renderFrame(chart, currentBeats, 4);
 
         frameCtx.save();
-        frameCtx.beginPath();
-        frameCtx.arc(stageCx, stageCy, stageClipR, 0, Math.PI * 2);
-        frameCtx.clip();
+        if (metrics.clipCircle) {
+          frameCtx.beginPath();
+          frameCtx.arc(stageCx, stageCy, stageClipR, 0, Math.PI * 2);
+          frameCtx.clip();
+        }
         frameCtx.drawImage(chartCanvas, metrics.chartX, metrics.chartY);
         frameCtx.restore();
-
-        frameCtx.save();
-        frameCtx.beginPath();
-        frameCtx.arc(stageCx, stageCy, stageClipR, 0, Math.PI * 2);
-        frameCtx.lineWidth = Math.max(2, (height / 1080) * 3);
-        frameCtx.strokeStyle = metrics.stageRingColor;
-        frameCtx.stroke();
-        frameCtx.restore();
       }
 
-      if (theme.showProgressBar !== false) {
-        drawProgressBar(frameCtx, width, height, progress, metrics.accentColor);
-      }
+      // Per-frame foreground overlays: stage ring, stage_bezel.png, frame_overlay.png, progress bar
+      drawClipForeground(frameCtx, {
+        width,
+        height,
+        progress,
+        section: opts.entry.section,
+        theme,
+        skin: loadedSkin,
+        drawStageRing: Boolean(chart),
+      });
 
       const rawRgba = frameCanvas.data();
       if (!ffmpeg.stdin.write(rawRgba)) {
@@ -261,5 +273,7 @@ export async function renderSingleClip(opts: {
     elapsedMs,
     fpsAchieved: Number(((totalFrames / elapsedMs) * 1000).toFixed(1)),
     musicStartSec: Number(clipWindow.musicStartSec.toFixed(2)),
+    encoder: resolvedEncoder,
+    skinId: loadedSkin.manifest.id,
   };
 }

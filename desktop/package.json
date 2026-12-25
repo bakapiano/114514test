@@ -1,0 +1,17 @@
+{
+  "name": "maimai-b50-video-studio-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight Desktop WebView shell & local hardware-accelerated rendering bridge for maimai B50 Video Studio (zero GitHub dependency).",
+  "scripts": {
+    "start": "node server.mjs",
+    "start:ephemeral": "node server.mjs --port 0",
+    "launch:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./launch-windows.ps1",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

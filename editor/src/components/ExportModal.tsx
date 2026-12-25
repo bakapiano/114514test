@@ -1,43 +1,144 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  Cpu,
   Download,
   ExternalLink,
+  FolderOpen,
   Github,
+  LogOut,
   Play,
   RefreshCw,
+  Square,
   UploadCloud,
   X,
 } from "lucide-react";
 import type { B50Data } from "@shared-types";
 import {
+  blobToBase64,
+  type DesktopStatus,
+  type LocalRenderJobState,
+  type StudioAdapter,
+} from "../adapter";
+import {
+  buildGitHubOAuthUrl,
   commitB50Json,
   ensureRepoFromTemplate,
   getGitHubUser,
   listLatestReleases,
   listRecentRuns,
+  listUserRepos,
   triggerWorkflowDispatch,
   type GitHubReleaseInfo,
+  type GitHubRepoItem,
   type GitHubRunInfo,
+  type GitHubUser,
 } from "../github-api";
 
-const GH_TOKEN_STORAGE = "msh_b50_gh_token";
+export const GH_TOKEN_STORAGE = "msh_b50_gh_token";
 const GH_REPO_STORAGE = "msh_b50_gh_repo";
+export const GH_OAUTH_STATE_KEY = "msh_b50_gh_oauth_state";
+export const GH_OAUTH_OPEN_EXPORT_KEY = "msh_b50_open_export_after_oauth";
+
 const TEMPLATE_CREATE_URL =
   "https://github.com/new?template_name=maimai-b50-video-template&template_owner=bakapiano&name=my-maimai-b50-video&visibility=public";
 
-export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => void }) {
-  const [tab, setTab] = useState<"github" | "manual">("github");
-  const [token, setToken] = useState(() => localStorage.getItem(GH_TOKEN_STORAGE) || "");
-  const [repoName, setRepoName] = useState(() => localStorage.getItem(GH_REPO_STORAGE) || "my-maimai-b50-video");
+export interface CustomSkinZipHandle {
+  name: string;
+  blob: Blob;
+  skinId: string;
+  skinName: string;
+}
+
+export function ExportModal({
+  adapter,
+  data,
+  customSkinZip,
+  ghToken,
+  ghUser,
+  onSetGhAuth,
+  onClose,
+}: {
+  adapter: StudioAdapter;
+  data: B50Data;
+  customSkinZip: CustomSkinZipHandle | null;
+  ghToken: string;
+  ghUser: GitHubUser | null;
+  onSetGhAuth: (token: string, user: GitHubUser | null) => void;
+  onClose: () => void;
+}) {
+  const isDesktop = adapter.kind === "desktop";
+  const [tab, setTab] = useState<"local" | "github" | "manual">(isDesktop ? "local" : "github");
+
+  // Desktop local render state
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
+  const [encoder, setEncoder] = useState<string>("auto");
+  const [concurrency, setConcurrency] = useState<number>(2);
+  const [outputDir, setOutputDir] = useState<string>("");
+  const [localJob, setLocalJob] = useState<LocalRenderJobState | null>(null);
+  const [localBusy, setLocalBusy] = useState(false);
+  const unsubRef = useRef<(() => void) | null>(null);
+
+  // GitHub OAuth / PAT state
+  const [manualPat, setManualPat] = useState("");
+  const [showPatFallback, setShowPatFallback] = useState(false);
+  const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
+  const [repoName, setRepoName] = useState(
+    () => localStorage.getItem(GH_REPO_STORAGE) || "my-maimai-b50-video",
+  );
   const [isPrivate, setIsPrivate] = useState(false);
-  const [owner, setOwner] = useState("");
   const [b50UrlOverride, setB50UrlOverride] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [runs, setRuns] = useState<GitHubRunInfo[]>([]);
   const [releases, setReleases] = useState<GitHubReleaseInfo[]>([]);
+
+  // Cleanup SSE on unmount
+  useEffect(() => {
+    return () => {
+      unsubRef.current?.();
+    };
+  }, []);
+
+  // Load desktop status when in desktop mode
+  useEffect(() => {
+    if (!isDesktop) return;
+    let cancelled = false;
+    adapter.getDesktopStatus().then((st) => {
+      if (cancelled || !st) return;
+      setDesktopStatus(st);
+      setEncoder(st.recommendedEncoder || "auto");
+      setConcurrency(st.recommendedConcurrency || 2);
+      setOutputDir(st.defaultOutputDir || "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adapter, isDesktop]);
+
+  // Load user repos when GitHub token is present
+  useEffect(() => {
+    if (!ghToken) {
+      setRepos([]);
+      return;
+    }
+    let cancelled = false;
+    listUserRepos(ghToken).then((list) => {
+      if (cancelled) return;
+      setRepos(list);
+      const saved = localStorage.getItem(GH_REPO_STORAGE);
+      if (!saved && list.length > 0) {
+        const matched = list.find(
+          (r) => r.name.toLowerCase().includes("b50") || r.name.toLowerCase().includes("maimai"),
+        );
+        if (matched) setRepoName(matched.name);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ghToken]);
 
   const downloadJson = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -49,6 +150,120 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
     URL.revokeObjectURL(url);
   };
 
+  // === Desktop Local Render ===
+  const handleStartLocalRender = async () => {
+    setLocalBusy(true);
+    setError("");
+    setStatusMsg("");
+    unsubRef.current?.();
+    try {
+      let skinZipBase64: string | undefined;
+      if (customSkinZip) {
+        setStatusMsg(`正在打包自定义皮肤 ${customSkinZip.name}...`);
+        skinZipBase64 = await blobToBase64(customSkinZip.blob);
+      }
+      setStatusMsg("正在启动本机 FFmpeg 并行渲染...");
+      const startRes = await adapter.startLocalRender({
+        b50: data,
+        skinZipBase64,
+        encoder,
+        concurrency,
+        outputDir: outputDir.trim() || undefined,
+      });
+
+      setLocalJob({
+        jobId: startRes.jobId,
+        status: "running",
+        phase: "intro",
+        completedSteps: 0,
+        totalSteps: startRes.totalSteps,
+        percent: 0,
+        currentTask: "初始化渲染流水线...",
+        encoder: startRes.encoder,
+        concurrency: startRes.concurrency,
+        startedAt: new Date().toISOString(),
+        outputDir: startRes.outputDir,
+        outputPath: startRes.outputPath,
+      });
+      setStatusMsg("");
+
+      unsubRef.current = adapter.subscribeLocalRender(
+        startRes.jobId,
+        (st) => {
+          setLocalJob(st);
+          if (st.status === "completed") {
+            setLocalBusy(false);
+            setStatusMsg(`✅ 本机渲染完成！视频已保存至：${st.outputPath}`);
+          } else if (st.status === "failed") {
+            setLocalBusy(false);
+            setError(st.error || "本机渲染失败，请查看下方日志");
+          } else if (st.status === "cancelled") {
+            setLocalBusy(false);
+            setStatusMsg("已取消本机渲染任务");
+          }
+        },
+        (msg) => setStatusMsg(msg),
+      );
+    } catch (err) {
+      setLocalBusy(false);
+      setError((err as Error).message || String(err));
+    }
+  };
+
+  const handleCancelLocalRender = async () => {
+    if (!localJob || localJob.status !== "running") return;
+    await adapter.cancelLocalRender(localJob.jobId).catch(() => {});
+  };
+
+  const handleOpenOutputFolder = async () => {
+    setError("");
+    try {
+      await adapter.openLocalFolder(localJob?.outputPath || outputDir || desktopStatus?.defaultOutputDir);
+    } catch (err) {
+      setError((err as Error).message || String(err));
+    }
+  };
+
+  // === GitHub OAuth & Cloud Render ===
+  const handleStartGitHubOAuth = () => {
+    const state =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    sessionStorage.setItem(GH_OAUTH_STATE_KEY, state);
+    sessionStorage.setItem(GH_OAUTH_OPEN_EXPORT_KEY, "1");
+    const redirectUri = adapter.getOAuthRedirectUri();
+    window.location.href = buildGitHubOAuthUrl(redirectUri, state);
+  };
+
+  const handleApplyManualPat = async () => {
+    const tok = manualPat.trim();
+    if (!tok) return;
+    setBusy(true);
+    setError("");
+    try {
+      const user = await getGitHubUser(tok);
+      localStorage.setItem(GH_TOKEN_STORAGE, tok);
+      onSetGhAuth(tok, user);
+      setManualPat("");
+      setShowPatFallback(false);
+      setStatusMsg(`已使用 PAT 连接 @${user.login}`);
+    } catch (err) {
+      setError((err as Error).message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogoutGitHub = () => {
+    localStorage.removeItem(GH_TOKEN_STORAGE);
+    onSetGhAuth("", null);
+    setRepos([]);
+    setRuns([]);
+    setReleases([]);
+    setStatusMsg("已断开 GitHub 登录");
+  };
+
   const refreshStatus = async (tok: string, own: string, repo: string) => {
     const [rList, relList] = await Promise.all([
       listRecentRuns(tok, own, repo),
@@ -58,51 +273,74 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
     setReleases(relList);
   };
 
-  const handleSaveAndRender = async (mode: "commit" | "dispatch") => {
-    if (!token.trim()) {
-      setError("请先输入你的 GitHub Token（后续接入 GitHub App OAuth 后将一键自动登录）。");
+  const prepareDataWithUploadedSkin = async (): Promise<B50Data> => {
+    if (!customSkinZip) return data;
+    setStatusMsg(`正在上传自定义皮肤包 (${customSkinZip.name}) 到 24h 临时存储...`);
+    const skinRes = await adapter.uploadSkinZip(customSkinZip.blob, customSkinZip.name);
+    return {
+      ...data,
+      skin: {
+        id: customSkinZip.skinId,
+        url: skinRes.url,
+      },
+    } as B50Data;
+  };
+
+  const handleCloudRender = async (mode: "snapshot-dispatch" | "commit") => {
+    const activeToken = ghToken.trim();
+    if (!activeToken) {
+      setError("请先点击「使用 GitHub 登录」，或在下方展开手动输入 PAT。");
       return;
     }
+    const targetRepo = repoName.trim() || "my-maimai-b50-video";
     setBusy(true);
     setError("");
     setStatusMsg("");
     try {
-      localStorage.setItem(GH_TOKEN_STORAGE, token.trim());
-      localStorage.setItem(GH_REPO_STORAGE, repoName.trim());
+      localStorage.setItem(GH_REPO_STORAGE, targetRepo);
+      const user = ghUser ?? (await getGitHubUser(activeToken));
+      if (!ghUser) onSetGhAuth(activeToken, user);
 
-      const user = await getGitHubUser(token.trim());
-      setOwner(user.login);
-      setStatusMsg(`已连接 GitHub 账号 @${user.login}，正在检查渲染仓库...`);
+      const finalData = await prepareDataWithUploadedSkin();
 
-      const repoRes = await ensureRepoFromTemplate(token.trim(), user.login, repoName.trim(), isPrivate);
+      setStatusMsg(`已连接 @${user.login}，正在检查渲染仓库 ${user.login}/${targetRepo}...`);
+      const repoRes = await ensureRepoFromTemplate(activeToken, user.login, targetRepo, isPrivate);
       if (repoRes.created) {
-        setStatusMsg(`已从模板自动创建仓库 ${user.login}/${repoName.trim()}...`);
+        setStatusMsg(`已从模板自动创建仓库 ${user.login}/${targetRepo}...`);
       }
 
-      if (mode === "commit") {
-        setStatusMsg("正在保存 data/b50.json 到你的仓库并触发 Actions 渲染...");
+      if (mode === "snapshot-dispatch") {
+        let snapshotUrl = b50UrlOverride.trim();
+        if (!snapshotUrl) {
+          setStatusMsg("正在生成 24h b50.json 临时快照...");
+          const snap = await adapter.uploadSnapshot(finalData);
+          snapshotUrl = snap.url;
+        }
+        setStatusMsg("正在通过 workflow_dispatch 触发 10 路并行云渲染...");
+        await triggerWorkflowDispatch(activeToken, user.login, targetRepo, {
+          b50_url: snapshotUrl,
+          resolution: finalData.settings.height <= 720 ? "720p" : "1080p",
+          fps: finalData.settings.fps <= 30 ? "30" : "60",
+          clip_duration: String(finalData.settings.clipDurationSec || 12),
+          hi_speed: String(finalData.settings.hiSpeed || 7.0),
+        });
+        setStatusMsg(
+          `✅ 已通过 24h 快照触发云渲染！（快照有效期 24h，渲染完成后自动发布 MP4 到 Releases）`,
+        );
+      } else {
+        setStatusMsg("正在写入 data/b50.json 到你的仓库并触发 Actions 渲染...");
         await commitB50Json(
-          token.trim(),
+          activeToken,
           user.login,
-          repoName.trim(),
-          JSON.stringify(data, null, 2),
-          `chore: update b50 video config (${data.user.displayName}, Rating ${data.user.rating})`,
+          targetRepo,
+          JSON.stringify(finalData, null, 2),
+          `chore: update b50 video config (${finalData.user.displayName}, Rating ${finalData.user.rating})`,
         );
         setStatusMsg("✅ 已写入 data/b50.json，你的 GitHub Actions 已自动开始 10 路并行渲染！");
-      } else {
-        setStatusMsg("正在通过 workflow_dispatch 触发渲染...");
-        await triggerWorkflowDispatch(token.trim(), user.login, repoName.trim(), {
-          b50_url: b50UrlOverride.trim(),
-          resolution: data.settings.height <= 720 ? "720p" : "1080p",
-          fps: data.settings.fps <= 30 ? "30" : "60",
-          clip_duration: String(data.settings.clipDurationSec || 12),
-          hi_speed: String(data.settings.hiSpeed || 7.0),
-        });
-        setStatusMsg("✅ 已触发 workflow_dispatch，渲染完成后会自动发布到你的 Releases！");
       }
 
       await new Promise((r) => setTimeout(r, 1500));
-      await refreshStatus(token.trim(), user.login, repoName.trim());
+      await refreshStatus(activeToken, user.login, targetRepo);
     } catch (err) {
       setError((err as Error).message || String(err));
     } finally {
@@ -111,13 +349,13 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
   };
 
   const handleCheckRuns = async () => {
-    if (!token.trim()) return;
+    if (!ghToken.trim()) return;
     setBusy(true);
     setError("");
     try {
-      const user = owner ? { login: owner } : await getGitHubUser(token.trim());
-      setOwner(user.login);
-      await refreshStatus(token.trim(), user.login, repoName.trim());
+      const user = ghUser ?? (await getGitHubUser(ghToken.trim()));
+      if (!ghUser) onSetGhAuth(ghToken.trim(), user);
+      await refreshStatus(ghToken.trim(), user.login, repoName.trim() || "my-maimai-b50-video");
     } catch (err) {
       setError((err as Error).message || String(err));
     } finally {
@@ -125,28 +363,47 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
     }
   };
 
+  const tabCols = isDesktop ? "1fr 1fr 1fr" : "1fr 1fr";
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>导出 & GitHub Actions 云渲染</span>
+          <span>{isDesktop ? "本机直渲 & 导出" : "导出 & GitHub Actions 云渲染"}</span>
           <button className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
-        <div className="filter-tabs" style={{ gridTemplateColumns: "1fr 1fr", padding: "10px 18px" }}>
+        <div className="filter-tabs" style={{ gridTemplateColumns: tabCols, padding: "10px 18px" }}>
+          {isDesktop && (
+            <button
+              className={`tab-btn ${tab === "local" ? "active" : ""}`}
+              onClick={() => {
+                setTab("local");
+                setError("");
+              }}
+            >
+              本机直接渲染 (免 GitHub)
+            </button>
+          )}
           <button
             className={`tab-btn ${tab === "github" ? "active" : ""}`}
-            onClick={() => setTab("github")}
+            onClick={() => {
+              setTab("github");
+              setError("");
+            }}
           >
-            GitHub 直连自动渲染
+            {isDesktop ? "GitHub 云渲染 (可选)" : "GitHub 一键云渲染"}
           </button>
           <button
             className={`tab-btn ${tab === "manual" ? "active" : ""}`}
-            onClick={() => setTab("manual")}
+            onClick={() => {
+              setTab("manual");
+              setError("");
+            }}
           >
-            下载 b50.json 手动渲染
+            下载 b50.json
           </button>
         </div>
 
@@ -154,35 +411,234 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
           {error && <div className="error-box">{error}</div>}
           {statusMsg && <div className="success-box">{statusMsg}</div>}
 
-          {tab === "github" ? (
+          {tab === "local" && isDesktop && (
             <>
               <div className="notice-box">
-                浏览器直接通过 GitHub REST API（CORS）操作<strong>你自己的仓库</strong>：自动由模板建库、保存配置触发 Actions 10 路并行渲染，并实时拉取 Release 成品{" "}
-                <code>b50.mp4</code>。（当前静态原型先用个人 Token 测试，后续接入 GitHub App OAuth 一键授权。）
+                <strong>零 GitHub 依赖 · 本机 GPU/CPU 直出：</strong>直接调用本机 FFmpeg 与硬件加速编码器在本地生成完整{" "}
+                <code>b50.mp4</code>，不上传个人数据，不依赖 GitHub 连通性。
+                {customSkinZip && (
+                  <div style={{ marginTop: 6, color: "#7dd3fc" }}>
+                    已挂载自定义皮肤包：<strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})
+                  </div>
+                )}
               </div>
 
-              <div className="field-group">
-                <label className="field-label">GitHub Token（仅存本机浏览器 localStorage）</label>
-                <input
-                  className="input"
-                  type="password"
-                  placeholder="ghp_... 或 github_pat_..."
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </div>
+              {desktopStatus && (
+                <div className="toggle-row" style={{ fontSize: 11 }}>
+                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Cpu size={14} color="#38bdf8" />
+                    {desktopStatus.platform}/{desktopStatus.arch} · {desktopStatus.cpuCores} 核 · FFmpeg{" "}
+                    {desktopStatus.ffmpegAvailable ? desktopStatus.ffmpegVersion || "就绪" : "未检测到"}
+                  </span>
+                  <span style={{ color: "var(--green)", fontWeight: 700 }}>
+                    推荐：{desktopStatus.recommendedEncoder}
+                  </span>
+                </div>
+              )}
 
               <div className="row-2">
                 <div className="field-group">
-                  <label className="field-label">目标渲染仓库名</label>
-                  <input
-                    className="input"
-                    value={repoName}
-                    onChange={(e) => setRepoName(e.target.value)}
-                  />
+                  <label className="field-label">硬件 / 软件编码器</label>
+                  <select
+                    className="select"
+                    value={encoder}
+                    disabled={localBusy}
+                    onChange={(e) => setEncoder(e.target.value)}
+                  >
+                    <option value="auto">自动选择（优先硬件加速）</option>
+                    {(desktopStatus?.encoderDetails ?? []).map((enc) => (
+                      <option key={enc.id} value={enc.id} disabled={!enc.available}>
+                        {enc.label} {enc.hardware ? "(硬编)" : "(软编)"}
+                        {!enc.available ? " [不可用]" : ""}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="field-group">
-                  <label className="field-label">首次建库可见性</label>
+                  <label className="field-label">并行曲目数 ({concurrency} 路)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={Math.max(8, desktopStatus?.cpuCores ?? 8)}
+                    disabled={localBusy}
+                    value={concurrency}
+                    onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
+                  />
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label">输出目录</label>
+                <input
+                  className="input"
+                  disabled={localBusy}
+                  placeholder={desktopStatus?.defaultOutputDir || "默认输出目录"}
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                />
+              </div>
+
+              {localJob && (
+                <div className="slide-card-editor">
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                    <strong>
+                      阶段：{localJob.phase} ({localJob.completedSteps}/{localJob.totalSteps})
+                    </strong>
+                    <span style={{ color: "var(--accent)", fontWeight: 700 }}>
+                      {Math.round(localJob.percent)}%
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${Math.max(0, Math.min(100, localJob.percent))}%` }}
+                    />
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                    {localJob.currentTask}
+                    {localJob.elapsedSec != null ? ` · 已耗时 ${localJob.elapsedSec.toFixed(1)}s` : ""}
+                    {localJob.outputSizeBytes
+                      ? ` · ${(localJob.outputSizeBytes / 1048576).toFixed(1)} MB`
+                      : ""}
+                  </div>
+                  {localJob.logs && localJob.logs.length > 0 && (
+                    <pre className="render-log-box">
+                      {localJob.logs.slice(-6).join("\n")}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={localBusy || (desktopStatus !== null && !desktopStatus.ffmpegAvailable)}
+                  onClick={handleStartLocalRender}
+                >
+                  <Play size={14} />
+                  {localBusy ? "正在本机渲染..." : "开始本机直接渲染 (免 GitHub)"}
+                </button>
+                {localJob?.status === "running" && (
+                  <button className="btn" onClick={handleCancelLocalRender}>
+                    <Square size={13} />
+                    取消渲染
+                  </button>
+                )}
+                <button className="btn" onClick={handleOpenOutputFolder}>
+                  <FolderOpen size={14} />
+                  打开输出文件夹
+                </button>
+              </div>
+            </>
+          )}
+
+          {tab === "github" && (
+            <>
+              <div className="notice-box">
+                使用独立 GitHub App 一键授权：编辑器先将当前配置（含自定义皮肤包）上传为 <strong>24 小时临时快照</strong>，再通过{" "}
+                <code>workflow_dispatch(b50_url)</code> 驱动你个人仓库的 GitHub Actions 10 路并行免费渲染并发布{" "}
+                <code>b50.mp4</code>！
+                {customSkinZip && (
+                  <div style={{ marginTop: 6, color: "#7dd3fc" }}>
+                    检测到自定义皮肤包 <strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})，云渲染时将自动随快照上传。
+                  </div>
+                )}
+              </div>
+
+              {ghToken && ghUser ? (
+                <div className="toggle-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {ghUser.avatar_url && (
+                      <img
+                        src={ghUser.avatar_url}
+                        alt=""
+                        style={{ width: 24, height: 24, borderRadius: "50%" }}
+                      />
+                    )}
+                    <span>
+                      已登录 GitHub：<strong>@{ghUser.login}</strong>
+                    </span>
+                  </div>
+                  <button className="btn btn-sm btn-ghost" onClick={handleLogoutGitHub}>
+                    <LogOut size={12} />
+                    退出登录
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <button className="btn btn-primary" disabled={busy} onClick={handleStartGitHubOAuth}>
+                    <Github size={15} />
+                    使用 GitHub 登录
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowPatFallback((v) => !v)}
+                  >
+                    {showPatFallback ? "收起手动 Token" : "或手动填写 PAT (兜底)"}
+                  </button>
+                </div>
+              )}
+
+              {(showPatFallback || (!ghToken && manualPat)) && (
+                <div className="slide-card-editor">
+                  <label className="field-label">手动 GitHub Token (PAT，仅存本机浏览器 localStorage)</label>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      className="input"
+                      type="password"
+                      placeholder="ghp_... 或 github_pat_..."
+                      value={manualPat}
+                      onChange={(e) => setManualPat(e.target.value)}
+                    />
+                    <button
+                      className="btn"
+                      disabled={busy || !manualPat.trim()}
+                      onClick={handleApplyManualPat}
+                    >
+                      连接
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="row-2">
+                <div className="field-group">
+                  <label className="field-label">目标渲染仓库</label>
+                  {repos.length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <select
+                        className="select"
+                        value={repos.some((r) => r.name === repoName) ? repoName : "__custom__"}
+                        onChange={(e) => {
+                          if (e.target.value !== "__custom__") setRepoName(e.target.value);
+                        }}
+                      >
+                        <option value="__custom__">新建 / 自定义仓库名...</option>
+                        {repos.map((r) => (
+                          <option key={r.id} value={r.name}>
+                            {r.name} {r.private ? "(Private)" : "(Public)"}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="input"
+                        value={repoName}
+                        onChange={(e) => setRepoName(e.target.value)}
+                        placeholder="my-maimai-b50-video"
+                      />
+                    </div>
+                  ) : (
+                    <input
+                      className="input"
+                      value={repoName}
+                      onChange={(e) => setRepoName(e.target.value)}
+                      placeholder="my-maimai-b50-video"
+                    />
+                  )}
+                </div>
+                <div className="field-group">
+                  <label className="field-label">首次自动建库可见性</label>
                   <select
                     className="select"
                     value={isPrivate ? "private" : "public"}
@@ -195,10 +651,10 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
               </div>
 
               <div className="field-group">
-                <label className="field-label">可选：workflow_dispatch 快照链接 (b50_url)</label>
+                <label className="field-label">可选：手动指定 b50_url（留空则自动上传 24h 快照）</label>
                 <input
                   className="input"
-                  placeholder="留空则直接写入或读取仓库内 data/b50.json"
+                  placeholder="留空自动上传到 b50.bakapiano.com/api/snapshots"
                   value={b50UrlOverride}
                   onChange={(e) => setB50UrlOverride(e.target.value)}
                 />
@@ -207,21 +663,21 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   className="btn btn-primary"
-                  disabled={busy}
-                  onClick={() => handleSaveAndRender("commit")}
+                  disabled={busy || !ghToken}
+                  onClick={() => handleCloudRender("snapshot-dispatch")}
                 >
-                  <UploadCloud size={14} />
-                  保存 b50.json 到我的仓库并渲染
+                  <Play size={14} />
+                  通过 24h 快照触发云渲染 (workflow_dispatch)
                 </button>
                 <button
                   className="btn btn-accent"
-                  disabled={busy}
-                  onClick={() => handleSaveAndRender("dispatch")}
+                  disabled={busy || !ghToken}
+                  onClick={() => handleCloudRender("commit")}
                 >
-                  <Play size={14} />
-                  仅 workflow_dispatch 触发
+                  <UploadCloud size={14} />
+                  提交 data/b50.json 并渲染
                 </button>
-                <button className="btn" disabled={busy} onClick={handleCheckRuns}>
+                <button className="btn" disabled={busy || !ghToken} onClick={handleCheckRuns}>
                   <RefreshCw size={13} />
                   刷新进度 & Releases
                 </button>
@@ -276,10 +732,12 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
                 </div>
               )}
             </>
-          ) : (
+          )}
+
+          {tab === "manual" && (
             <>
               <div className="notice-box">
-                无需任何 Token，3 步零门槛用自己 GitHub 账号免费渲染：
+                无需任何登录，3 步零门槛用自己 GitHub 账号免费渲染：
                 <br />
                 1. 点击下方按钮一键基于模板创建你的个人渲染仓库；
                 <br />
@@ -301,7 +759,7 @@ export function ExportModal({ data, onClose }: { data: B50Data; onClose: () => v
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--green)", fontSize: 12 }}>
                 <CheckCircle2 size={14} />
-                当前已包含全部单曲评语、高潮起止时间、OP/ED 幻灯片与主题样式。
+                当前已包含全部单曲评语、高潮起止时间、OP/ED 幻灯片与皮肤/主题样式。
               </div>
             </>
           )}

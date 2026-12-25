@@ -70,7 +70,21 @@ async function main() {
   );
 
   const forwardedArgs: string[] = ["--out-dir", outDir];
-  for (const key of ["input", "b50-url", "width", "height", "fps", "duration", "hi-speed", "preset"]) {
+  for (const key of [
+    "input",
+    "b50-url",
+    "width",
+    "height",
+    "fps",
+    "duration",
+    "hi-speed",
+    "preset",
+    "encoder",
+    "hwaccel",
+    "skin",
+    "skin-url",
+    "skin-path",
+  ]) {
     if (args[key]) forwardedArgs.push(`--${key}`, args[key]);
   }
 

@@ -18,14 +18,25 @@ import {
   type DensityProfile,
 } from "@shared-highlight";
 import type { B50Data, B50Entry, SlideCardConfig } from "@shared-types";
-import { drawSlidePreview, drawSongBackdrop, getPreviewMetrics } from "../browser-layout";
+import {
+  getSkinStageMetrics,
+  renderClipBackdrop,
+  renderClipForeground,
+  renderSlideFrame,
+} from "@skin-renderer";
+import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
+import type { StudioAdapter } from "../adapter";
 
 export interface StagePreviewProps {
+  adapter: StudioAdapter;
   data: B50Data;
   activeEntry: B50Entry | null;
   orderIndex: number;
   totalVisible: number;
   previewSlide: { kind: "op" | "ed"; slide: SlideCardConfig | null } | null;
+  skinManifest: SkinManifest;
+  skinAssets: SkinLoadedAssets;
+  skinVersion: number;
   onChangeClipStart: (sec: number | undefined) => void;
 }
 
@@ -48,11 +59,15 @@ async function loadSimaiCached(chartId: number): Promise<string | null> {
 }
 
 export function StagePreview({
+  adapter,
   data,
   activeEntry,
   orderIndex,
   totalVisible,
   previewSlide,
+  skinManifest,
+  skinAssets,
+  skinVersion,
   onChangeClipStart,
 }: StagePreviewProps) {
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -111,20 +126,31 @@ export function StagePreview({
     let cancelled = false;
     setStatusText("加载谱面与曲绘中...");
 
-    // Load jacket image (no crossOrigin needed since we never read pixels back)
-    const img = new Image();
-    img.onload = () => {
-      if (!cancelled) {
-        coverImgRef.current = img;
-        setCoverVersion((v) => v + 1);
-      }
+    // Load jacket image via CORS-safe BFF / Desktop cover proxy with direct CDN fallbacks
+    const coverCandidates: Array<{ url: string; cors: boolean }> = [
+      { url: adapter.getCoverUrl(activeEntry.lxnsMusicId), cors: true },
+      { url: `https://assets.lxns.net/maimai/jacket/${activeEntry.lxnsMusicId}.png`, cors: false },
+      { url: `https://www.diving-fish.com/covers/${activeEntry.musicId.padStart(5, "0")}.png`, cors: false },
+    ];
+    let candidateIdx = 0;
+
+    const tryNextCover = () => {
+      if (cancelled || candidateIdx >= coverCandidates.length) return;
+      const cand = coverCandidates[candidateIdx++];
+      const img = new Image();
+      if (cand.cors) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (!cancelled) {
+          coverImgRef.current = img;
+          setCoverVersion((v) => v + 1);
+        }
+      };
+      img.onerror = () => {
+        tryNextCover();
+      };
+      img.src = cand.url;
     };
-    img.onerror = () => {
-      if (!cancelled && !img.src.includes("diving-fish")) {
-        img.src = `https://www.diving-fish.com/covers/${activeEntry.musicId.padStart(5, "0")}.png`;
-      }
-    };
-    img.src = `https://assets.lxns.net/maimai/jacket/${activeEntry.lxnsMusicId}.png`;
+    tryNextCover();
 
     // Load simai chart
     loadSimaiCached(activeEntry.lxnsChartId).then((simaiText) => {
@@ -152,9 +178,16 @@ export function StagePreview({
     return () => {
       cancelled = true;
     };
-  }, [activeEntry?.lxnsChartId, activeEntry?.chartIndex, activeEntry?.lxnsMusicId, activeEntry?.musicId, previewSlide]);
+  }, [
+    adapter,
+    activeEntry?.lxnsChartId,
+    activeEntry?.chartIndex,
+    activeEntry?.lxnsMusicId,
+    activeEntry?.musicId,
+    previewSlide,
+  ]);
 
-  // 2. Rebuild cached static backdrop canvas whenever entry/theme/comment/cover changes
+  // 2. Rebuild cached static backdrop canvas via isomorphic skin-renderer
   useEffect(() => {
     if (!bgCanvasRef.current) {
       bgCanvasRef.current = document.createElement("canvas");
@@ -165,30 +198,49 @@ export function StagePreview({
     if (!bgCtx) return;
 
     if (previewSlide) {
-      drawSlidePreview(bgCtx, data, CANVAS_W, CANVAS_H, previewSlide.slide, previewSlide.kind);
+      renderSlideFrame(bgCtx, {
+        data,
+        width: CANVAS_W,
+        height: CANVAS_H,
+        manifest: skinManifest,
+        assets: skinAssets,
+        slide: previewSlide.slide,
+        kind: previewSlide.kind,
+      });
       const mainCtx = mainCanvasRef.current?.getContext("2d");
       if (mainCtx) mainCtx.drawImage(bgCanvasRef.current, 0, 0);
       return;
     }
 
     if (!activeEntry) return;
-    drawSongBackdrop(
-      bgCtx,
-      activeEntry,
-      data.user,
+    renderClipBackdrop(bgCtx, {
+      entry: activeEntry,
+      user: data.user,
       orderIndex,
-      totalVisible,
-      coverImgRef.current,
-      CANVAS_W,
-      CANVAS_H,
-      data.theme,
-    );
-  }, [data, activeEntry, orderIndex, totalVisible, previewSlide, coverVersion]);
+      totalCount: totalVisible,
+      coverImg: coverImgRef.current,
+      width: CANVAS_W,
+      height: CANVAS_H,
+      manifest: skinManifest,
+      assets: skinAssets,
+      theme: data.theme,
+    });
+  }, [
+    data,
+    activeEntry,
+    orderIndex,
+    totalVisible,
+    previewSlide,
+    coverVersion,
+    skinManifest,
+    skinAssets,
+    skinVersion,
+  ]);
 
-  // 3. Configure MainRenderer whenever settings change
+  // 3. Configure MainRenderer whenever settings or skin change
   useEffect(() => {
     if (!activeEntry || previewSlide) return;
-    const m = getPreviewMetrics(CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
+    const m = getSkinStageMetrics(skinManifest, CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
     if (!chartCanvasRef.current) {
       chartCanvasRef.current = document.createElement("canvas");
     }
@@ -213,7 +265,7 @@ export function StagePreview({
     r.setNormalColorBreakSlide(false);
     r.setShowFireworks(data.settings.showFireworks ?? true);
     r.setShowHitEffect(data.settings.showHitEffect ?? true);
-  }, [activeEntry, previewSlide, data.settings, data.theme]);
+  }, [activeEntry, previewSlide, data.settings, data.theme, skinManifest, skinVersion]);
 
   // Helper: draw one preview frame at `offsetSec` inside clip
   const drawFrameAt = (offsetSec: number) => {
@@ -224,7 +276,7 @@ export function StagePreview({
     mainCtx.drawImage(bgCanvas, 0, 0);
     if (previewSlide || !activeEntry) return;
 
-    const m = getPreviewMetrics(CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
+    const m = getSkinStageMetrics(skinManifest, CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
     if (chart && rendererRef.current && timeline && clipWindow && chartCanvasRef.current) {
       const chartMs = clipWindow.startChartMs + offsetSec * 1000;
       const beats = timeline.beatFromMs(chartMs);
@@ -235,28 +287,27 @@ export function StagePreview({
       const clipR = m.chartSize * 0.495;
       mainCtx.save();
       mainCtx.beginPath();
-      mainCtx.arc(cx, cy, clipR, 0, Math.PI * 2);
+      if (m.clipCircle) {
+        mainCtx.arc(cx, cy, clipR, 0, Math.PI * 2);
+      } else {
+        mainCtx.rect(m.chartX, m.chartY, m.chartSize, m.chartSize);
+      }
       mainCtx.clip();
-      mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY);
-      mainCtx.restore();
-
-      mainCtx.save();
-      mainCtx.beginPath();
-      mainCtx.arc(cx, cy, clipR, 0, Math.PI * 2);
-      mainCtx.lineWidth = 2;
-      mainCtx.strokeStyle = m.stageRing;
-      mainCtx.stroke();
+      mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY, m.chartSize, m.chartSize);
       mainCtx.restore();
     }
 
-    if (data.theme?.showProgressBar !== false) {
-      const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, clipDurationSec)));
-      const barH = 4;
-      mainCtx.fillStyle = "rgba(255,255,255,0.12)";
-      mainCtx.fillRect(0, CANVAS_H - barH, CANVAS_W, barH);
-      mainCtx.fillStyle = m.accentColor;
-      mainCtx.fillRect(0, CANVAS_H - barH, Math.round(CANVAS_W * progress), barH);
-    }
+    const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, clipDurationSec)));
+    renderClipForeground(mainCtx, {
+      manifest: skinManifest,
+      assets: skinAssets,
+      width: CANVAS_W,
+      height: CANVAS_H,
+      progress,
+      section: activeEntry.section,
+      theme: data.theme,
+      drawStageRing: true,
+    });
   };
 
   // Re-draw static preview frame when paused & parameters change
@@ -328,7 +379,6 @@ export function StagePreview({
       }
 
       if (offsetSec >= clipDurationSec) {
-        // Loop cleanly back to start of 12s clip
         offsetSec = 0;
         startWall = now;
         if (audioEl) {
@@ -356,7 +406,17 @@ export function StagePreview({
       audioEl?.pause();
       audioMgrRef.current?.reset(undefined, true);
     };
-  }, [isPlaying, activeEntry?.lxnsChartId, clipWindow?.startChartMs, clipDurationSec, sfxEnabled, previewSlide]);
+  }, [
+    isPlaying,
+    activeEntry?.lxnsChartId,
+    clipWindow?.startChartMs,
+    clipDurationSec,
+    sfxEnabled,
+    previewSlide,
+    skinManifest,
+    skinAssets,
+    skinVersion,
+  ]);
 
   // Waveform click/drag to scrub clipStartSec
   const applyWaveformPointer = (clientX: number) => {
@@ -398,7 +458,7 @@ export function StagePreview({
                 <button
                   className="btn btn-primary"
                   onClick={() => setIsPlaying((p) => !p)}
-                  title="播放 / 暂停当前 12 秒片段预览"
+                  title="播放 / 暂停当前片段预览"
                 >
                   {isPlaying ? <Pause size={14} /> : <Play size={14} />}
                   {isPlaying ? "暂停预览" : "播放片段"}
