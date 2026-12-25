@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { CHANNELS, SAMPLE_RATE } from "./audio";
 import { loadB50Data, parseArgs } from "./load-b50";
@@ -34,37 +34,103 @@ function runFfmpeg(args: string[]): Promise<void> {
   });
 }
 
-async function probeVideoDurationSec(clipPath: string): Promise<number> {
-  const out = await runProcessCapture("ffprobe", [
-    "-v",
-    "error",
-    "-select_streams",
-    "v:0",
-    "-show_entries",
-    "stream=duration",
-    "-of",
-    "csv=p=0",
-    clipPath,
-  ]);
-  const dur = Number(out.toString("utf8").trim());
-  if (!Number.isFinite(dur) || dur <= 0) {
-    throw new Error(`Could not probe video duration for ${clipPath}: "${out.toString("utf8").trim()}"`);
+interface Mp4Box {
+  type: string;
+  contentStart: number;
+  end: number;
+}
+
+function iterMp4Boxes(buf: Buffer, start: number, end: number): Mp4Box[] {
+  const boxes: Mp4Box[] = [];
+  let offset = start;
+  while (offset + 8 <= end) {
+    let size = buf.readUInt32BE(offset);
+    const type = buf.toString("ascii", offset + 4, offset + 8);
+    let headerLen = 8;
+    if (size === 1) {
+      if (offset + 16 > end) break;
+      size = Number(buf.readBigUInt64BE(offset + 8));
+      headerLen = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < headerLen || offset + size > end) break;
+    boxes.push({ type, contentStart: offset + headerLen, end: offset + size });
+    offset += size;
   }
-  return dur;
+  return boxes;
+}
+
+function readMdhdOrMvhdDurationSec(buf: Buffer, contentStart: number, end: number): number | null {
+  if (contentStart + 20 > end) return null;
+  const version = buf[contentStart];
+  if (version === 0) {
+    const timescale = buf.readUInt32BE(contentStart + 12);
+    const duration = buf.readUInt32BE(contentStart + 16);
+    return timescale > 0 && duration > 0 ? duration / timescale : null;
+  }
+  if (version === 1 && contentStart + 32 <= end) {
+    const timescale = buf.readUInt32BE(contentStart + 20);
+    const duration = Number(buf.readBigUInt64BE(contentStart + 24));
+    return timescale > 0 && duration > 0 ? duration / timescale : null;
+  }
+  return null;
+}
+
+/**
+ * Reads exact video track duration (seconds) directly from MP4 ISO BMFF `moov -> trak -> mdia -> mdhd`
+ * (or `mvhd` fallback) in pure Node JS — zero `ffprobe` dependency so it works 100% with slim static FFmpeg!
+ */
+export async function readMp4VideoDurationSec(clipPath: string): Promise<number> {
+  const buf = await readFile(clipPath);
+  const topBoxes = iterMp4Boxes(buf, 0, buf.length);
+  const moov = topBoxes.find((b) => b.type === "moov");
+  if (!moov) {
+    throw new Error(`Invalid MP4 (missing moov atom): ${clipPath}`);
+  }
+
+  let mvhdFallback: number | null = null;
+  for (const child of iterMp4Boxes(buf, moov.contentStart, moov.end)) {
+    if (child.type === "mvhd") {
+      mvhdFallback = readMdhdOrMvhdDurationSec(buf, child.contentStart, child.end);
+    } else if (child.type === "trak") {
+      const mdia = iterMp4Boxes(buf, child.contentStart, child.end).find((b) => b.type === "mdia");
+      if (!mdia) continue;
+      let isVideo = false;
+      let mdhdDur: number | null = null;
+      for (const mChild of iterMp4Boxes(buf, mdia.contentStart, mdia.end)) {
+        if (mChild.type === "hdlr" && mChild.contentStart + 12 <= mChild.end) {
+          const handler = buf.toString("ascii", mChild.contentStart + 8, mChild.contentStart + 12);
+          if (handler === "vide") isVideo = true;
+        } else if (mChild.type === "mdhd") {
+          mdhdDur = readMdhdOrMvhdDurationSec(buf, mChild.contentStart, mChild.end);
+        }
+      }
+      if (isVideo && mdhdDur !== null) {
+        return mdhdDur;
+      }
+    }
+  }
+
+  if (mvhdFallback !== null) {
+    return mvhdFallback;
+  }
+  throw new Error(`Could not determine MP4 video duration from atoms: ${clipPath}`);
 }
 
 /**
  * Decodes each clip's audio honoring its individual MP4 edit list (`elst`), then trims/pads
- * each clip's stereo 48kHz f32le PCM to its EXACT video stream duration so concatenating
- * 50+ clips produces 0.0ms cumulative audio-video drift (eliminating FFmpeg AAC priming
- * accumulation of ~29.3ms/clip = ~1.5s over 52 clips under `-f concat -c copy`).
+ * each clip's stereo 48kHz f32le PCM in pure Node JS to its EXACT video track duration so
+ * concatenating 50+ clips produces 0.0ms cumulative audio-video drift (eliminating FFmpeg AAC
+ * priming accumulation of ~29.3ms/clip = ~1.5s over 52 clips under `-f concat -c copy`).
+ * Requires ZERO `ffprobe` and ZERO extra FFmpeg audio filters (100% slim-FFmpeg compatible!).
  */
 async function buildGaplessMergedAudioPcm(files: string[], outPcmPath: string): Promise<void> {
   const fh = await open(outPcmPath, "w");
   const bytesPerFrame = CHANNELS * 4;
   try {
     for (const clipPath of files) {
-      const videoDurSec = await probeVideoDurationSec(clipPath);
+      const videoDurSec = await readMp4VideoDurationSec(clipPath);
       const exactBytes = Math.round(videoDurSec * SAMPLE_RATE) * bytesPerFrame;
       const rawPcm = await runProcessCapture("ffmpeg", [
         "-hide_banner",
