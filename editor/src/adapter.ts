@@ -451,7 +451,13 @@ export async function probeDesktopAdapter(current: StudioAdapter): Promise<Studi
   if (injected) return injected;
 
   const host = window.location.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost") return current;
+  const isExplicitLocalBridge =
+    (host === "127.0.0.1" || host === "localhost") &&
+    (window.location.port === "9075" ||
+      window.location.search.includes("desktop=1") ||
+      "__TAURI_INTERNALS__" in window ||
+      "__TAURI__" in window);
+  if (!isExplicitLocalBridge) return current;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const ctrl = new AbortController();

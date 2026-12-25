@@ -11,7 +11,6 @@ import {
   RefreshCw,
   Square,
   UploadCloud,
-  X,
 } from "lucide-react";
 import type { B50Data } from "@shared-types";
 import {
@@ -34,6 +33,11 @@ import {
   type GitHubRunInfo,
   type GitHubUser,
 } from "../github-api";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Input } from "./ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 export const GH_TOKEN_STORAGE = "msh_b50_gh_token";
 const GH_REPO_STORAGE = "msh_b50_gh_repo";
@@ -70,11 +74,8 @@ export function ExportModal({
   const isDesktop = adapter.kind === "desktop";
   const [tab, setTab] = useState<"local" | "github" | "manual">(isDesktop ? "local" : "github");
 
-  // Reactively switch default tab to local render if desktop bridge finishes connecting while open
   useEffect(() => {
-    if (isDesktop) {
-      setTab("local");
-    }
+    if (isDesktop) setTab("local");
   }, [isDesktop]);
 
   // Desktop local render state
@@ -101,14 +102,12 @@ export function ExportModal({
   const [runs, setRuns] = useState<GitHubRunInfo[]>([]);
   const [releases, setReleases] = useState<GitHubReleaseInfo[]>([]);
 
-  // Cleanup SSE on unmount
   useEffect(() => {
     return () => {
       unsubRef.current?.();
     };
   }, []);
 
-  // Load desktop status when in desktop mode
   useEffect(() => {
     if (!isDesktop) return;
     let cancelled = false;
@@ -124,7 +123,6 @@ export function ExportModal({
     };
   }, [adapter, isDesktop]);
 
-  // Load user repos when GitHub token is present
   useEffect(() => {
     if (!ghToken) {
       setRepos([]);
@@ -200,7 +198,7 @@ export function ExportModal({
           setLocalJob(st);
           if (st.status === "completed") {
             setLocalBusy(false);
-            setStatusMsg(`✅ 本机渲染完成！视频已保存至：${st.outputPath}`);
+            setStatusMsg(`本机渲染完成！视频已保存至：${st.outputPath}`);
           } else if (st.status === "failed") {
             setLocalBusy(false);
             setError(st.error || "本机渲染失败，请查看下方日志");
@@ -331,9 +329,7 @@ export function ExportModal({
           clip_duration: String(finalData.settings.clipDurationSec || 12),
           hi_speed: String(finalData.settings.hiSpeed || 7.0),
         });
-        setStatusMsg(
-          `✅ 已通过 24h 快照触发云渲染！（快照有效期 24h，渲染完成后自动发布 MP4 到 Releases）`,
-        );
+        setStatusMsg("已通过 24h 快照触发云渲染！（快照有效期 24h，完成后自动发布 MP4 到 Releases）");
       } else {
         setStatusMsg("正在写入 data/b50.json 到你的仓库并触发 Actions 渲染...");
         await commitB50Json(
@@ -343,7 +339,7 @@ export function ExportModal({
           JSON.stringify(finalData, null, 2),
           `chore: update b50 video config (${finalData.user.displayName}, Rating ${finalData.user.rating})`,
         );
-        setStatusMsg("✅ 已写入 data/b50.json，你的 GitHub Actions 已自动开始 10 路并行渲染！");
+        setStatusMsg("已写入 data/b50.json，GitHub Actions 已开始 10 路并行渲染！");
       }
 
       await new Promise((r) => setTimeout(r, 1500));
@@ -370,367 +366,359 @@ export function ExportModal({
     }
   };
 
-  const tabCols = isDesktop ? "1fr 1fr 1fr" : "1fr 1fr";
-
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <span>{isDesktop ? "本机直渲 & 导出" : "导出 & GitHub Actions 云渲染"}</span>
-          <button className="btn btn-ghost btn-icon" onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-[640px]">
+        <DialogHeader>
+          <DialogTitle>
+            {isDesktop ? "本机直渲 & 导出" : "导出 & GitHub Actions 云渲染"}
+          </DialogTitle>
+        </DialogHeader>
 
-        <div className="filter-tabs" style={{ gridTemplateColumns: tabCols, padding: "10px 18px" }}>
-          {isDesktop && (
-            <button
-              className={`tab-btn ${tab === "local" ? "active" : ""}`}
-              onClick={() => {
-                setTab("local");
-                setError("");
-              }}
-            >
-              本机直接渲染 (免 GitHub)
-            </button>
-          )}
-          <button
-            className={`tab-btn ${tab === "github" ? "active" : ""}`}
-            onClick={() => {
-              setTab("github");
-              setError("");
-            }}
-          >
-            {isDesktop ? "GitHub 云渲染 (可选)" : "GitHub 一键云渲染"}
-          </button>
-          <button
-            className={`tab-btn ${tab === "manual" ? "active" : ""}`}
-            onClick={() => {
-              setTab("manual");
-              setError("");
-            }}
-          >
-            下载 b50.json
-          </button>
-        </div>
+        <Tabs
+          value={tab}
+          onValueChange={(v) => {
+            setTab(v as "local" | "github" | "manual");
+            setError("");
+          }}
+          className="flex flex-col overflow-hidden"
+        >
+          <div className="border-b border-border px-5 py-2.5">
+            <TabsList>
+              {isDesktop && <TabsTrigger value="local">本机直接渲染 (免 GitHub)</TabsTrigger>}
+              <TabsTrigger value="github">
+                {isDesktop ? "GitHub 云渲染 (可选)" : "GitHub 一键云渲染"}
+              </TabsTrigger>
+              <TabsTrigger value="manual">下载 b50.json</TabsTrigger>
+            </TabsList>
+          </div>
 
-        <div className="modal-body">
-          {error && <div className="error-box">{error}</div>}
-          {statusMsg && <div className="success-box">{statusMsg}</div>}
-
-          {tab === "local" && isDesktop && (
-            <>
-              <div className="notice-box">
-                <strong>零 GitHub 依赖 · 本机 GPU/CPU 直出：</strong>直接调用本机 FFmpeg 与硬件加速编码器在本地生成完整{" "}
-                <code>b50.mp4</code>，不上传个人数据，不依赖 GitHub 连通性。
-                {customSkinZip && (
-                  <div style={{ marginTop: 6, color: "#7dd3fc" }}>
-                    已挂载自定义皮肤包：<strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})
-                  </div>
-                )}
+          <div className="flex flex-col gap-3.5 overflow-y-auto px-5 py-4">
+            {error && (
+              <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                {error}
               </div>
-
-              {desktopStatus && (
-                <div className="toggle-row" style={{ fontSize: 11 }}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Cpu size={14} color="#38bdf8" />
-                    {desktopStatus.platform}/{desktopStatus.arch} · {desktopStatus.cpuCores} 核 · FFmpeg{" "}
-                    {desktopStatus.ffmpegAvailable ? desktopStatus.ffmpegVersion || "就绪" : "未检测到"}
-                  </span>
-                  <span style={{ color: "var(--green)", fontWeight: 700 }}>
-                    推荐：{desktopStatus.recommendedEncoder}
-                  </span>
-                </div>
-              )}
-
-              <div className="row-2">
-                <div className="field-group">
-                  <label className="field-label">硬件 / 软件编码器</label>
-                  <select
-                    className="select"
-                    value={encoder}
-                    disabled={localBusy}
-                    onChange={(e) => setEncoder(e.target.value)}
-                  >
-                    <option value="auto">自动选择（优先硬件加速）</option>
-                    {(desktopStatus?.encoderDetails ?? []).map((enc) => (
-                      <option key={enc.id} value={enc.id} disabled={!enc.available}>
-                        {enc.label} {enc.hardware ? "(硬编)" : "(软编)"}
-                        {!enc.available ? " [不可用]" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field-group">
-                  <label className="field-label">并行曲目数 ({concurrency} 路)</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={1}
-                    max={Math.max(8, desktopStatus?.cpuCores ?? 8)}
-                    disabled={localBusy}
-                    value={concurrency}
-                    onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
-                  />
-                </div>
+            )}
+            {statusMsg && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
+                {statusMsg}
               </div>
+            )}
 
-              <div className="field-group">
-                <label className="field-label">输出目录</label>
-                <input
-                  className="input"
-                  disabled={localBusy}
-                  placeholder={desktopStatus?.defaultOutputDir || "默认输出目录"}
-                  value={outputDir}
-                  onChange={(e) => setOutputDir(e.target.value)}
-                />
-              </div>
-
-              {localJob && (
-                <div className="slide-card-editor">
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                    <strong>
-                      阶段：{localJob.phase} ({localJob.completedSteps}/{localJob.totalSteps})
-                    </strong>
-                    <span style={{ color: "var(--accent)", fontWeight: 700 }}>
-                      {Math.round(localJob.percent)}%
-                    </span>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{ width: `${Math.max(0, Math.min(100, localJob.percent))}%` }}
-                    />
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                    {localJob.currentTask}
-                    {localJob.elapsedSec != null ? ` · 已耗时 ${localJob.elapsedSec.toFixed(1)}s` : ""}
-                    {localJob.outputSizeBytes
-                      ? ` · ${(localJob.outputSizeBytes / 1048576).toFixed(1)} MB`
-                      : ""}
-                  </div>
-                  {localJob.logs && localJob.logs.length > 0 && (
-                    <pre className="render-log-box">
-                      {localJob.logs.slice(-6).join("\n")}
-                    </pre>
+            {isDesktop && (
+              <TabsContent value="local" className="space-y-3.5">
+                <div className="rounded-lg border border-border bg-secondary px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                  <strong className="text-foreground">零 GitHub 依赖 · 本机 GPU/CPU 直出：</strong>
+                  直接调用本机 FFmpeg 与硬件编码器生成完整 <code className="font-mono text-foreground">b50.mp4</code>，不上传个人数据。
+                  {customSkinZip && (
+                    <div className="mt-1.5 text-sky-400">
+                      已挂载自定义皮肤包：<strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})
+                    </div>
                   )}
                 </div>
-              )}
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  className="btn btn-primary"
-                  disabled={localBusy || (desktopStatus !== null && !desktopStatus.ffmpegAvailable)}
-                  onClick={handleStartLocalRender}
-                >
-                  <Play size={14} />
-                  {localBusy ? "正在本机渲染..." : "开始本机直接渲染 (免 GitHub)"}
-                </button>
-                {localJob?.status === "running" && (
-                  <button className="btn" onClick={handleCancelLocalRender}>
-                    <Square size={13} />
-                    取消渲染
-                  </button>
+                {desktopStatus && (
+                  <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-[11px]">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <Cpu className="h-3.5 w-3.5 text-foreground" />
+                      {desktopStatus.platform}/{desktopStatus.arch} · {desktopStatus.cpuCores} 核 · FFmpeg{" "}
+                      {desktopStatus.ffmpegAvailable ? desktopStatus.ffmpegVersion || "就绪" : "未检测到"}
+                    </span>
+                    <span className="font-semibold text-emerald-500">
+                      推荐：{desktopStatus.recommendedEncoder}
+                    </span>
+                  </div>
                 )}
-                <button className="btn" onClick={handleOpenOutputFolder}>
-                  <FolderOpen size={14} />
-                  打开输出文件夹
-                </button>
-              </div>
-            </>
-          )}
 
-          {tab === "github" && (
-            <>
-              <div className="notice-box">
-                使用独立 GitHub App 一键授权：编辑器先将当前配置（含自定义皮肤包）上传为 <strong>24 小时临时快照</strong>，再通过{" "}
-                <code>workflow_dispatch(b50_url)</code> 驱动你个人仓库的 GitHub Actions 10 路并行免费渲染并发布{" "}
-                <code>b50.mp4</code>！
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-medium text-muted-foreground">编码器</label>
+                    <Select value={encoder} disabled={localBusy} onValueChange={setEncoder}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">自动选择（优先硬件加速）</SelectItem>
+                        {(desktopStatus?.encoderDetails ?? []).map((enc) => (
+                          <SelectItem key={enc.id} value={enc.id} disabled={!enc.available}>
+                            {enc.label} {enc.hardware ? "(硬编)" : "(软编)"}
+                            {!enc.available ? " [不可用]" : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      并行曲目数 ({concurrency} 路)
+                    </label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={Math.max(8, desktopStatus?.cpuCores ?? 8)}
+                      disabled={localBusy}
+                      value={concurrency}
+                      onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-medium text-muted-foreground">输出目录</label>
+                  <Input
+                    disabled={localBusy}
+                    placeholder={desktopStatus?.defaultOutputDir || "默认输出目录"}
+                    value={outputDir}
+                    onChange={(e) => setOutputDir(e.target.value)}
+                  />
+                </div>
+
+                {localJob && (
+                  <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <strong className="font-semibold">
+                        阶段：{localJob.phase} ({localJob.completedSteps}/{localJob.totalSteps})
+                      </strong>
+                      <span className="font-mono font-semibold text-foreground">
+                        {Math.round(localJob.percent)}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--track)]">
+                      <div
+                        className="h-full rounded-full bg-primary transition-all duration-200"
+                        style={{ width: `${Math.max(0, Math.min(100, localJob.percent))}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {localJob.currentTask}
+                      {localJob.elapsedSec != null ? ` · 已耗时 ${localJob.elapsedSec.toFixed(1)}s` : ""}
+                      {localJob.outputSizeBytes
+                        ? ` · ${(localJob.outputSizeBytes / 1048576).toFixed(1)} MB`
+                        : ""}
+                    </div>
+                    {localJob.logs && localJob.logs.length > 0 && (
+                      <pre className="max-h-28 overflow-y-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-all">
+                        {localJob.logs.slice(-6).join("\n")}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="default"
+                    disabled={localBusy || (desktopStatus !== null && !desktopStatus.ffmpegAvailable)}
+                    onClick={handleStartLocalRender}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {localBusy ? "正在本机渲染..." : "开始本机直接渲染 (免 GitHub)"}
+                  </Button>
+                  {localJob?.status === "running" && (
+                    <Button variant="destructive" onClick={handleCancelLocalRender}>
+                      <Square className="h-3 w-3" />
+                      取消渲染
+                    </Button>
+                  )}
+                  <Button variant="secondary" onClick={handleOpenOutputFolder}>
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    打开输出文件夹
+                  </Button>
+                </div>
+              </TabsContent>
+            )}
+
+            <TabsContent value="github" className="space-y-3.5">
+              <div className="rounded-lg border border-border bg-secondary px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                使用独立 GitHub App 一键授权：先将当前配置上传为{" "}
+                <strong className="text-foreground">24 小时临时快照</strong>，再通过{" "}
+                <code className="font-mono text-foreground">workflow_dispatch(b50_url)</code> 驱动你个人仓库的 Actions 10 路并行渲染并发布{" "}
+                <code className="font-mono text-foreground">b50.mp4</code>。
                 {customSkinZip && (
-                  <div style={{ marginTop: 6, color: "#7dd3fc" }}>
-                    检测到自定义皮肤包 <strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})，云渲染时将自动随快照上传。
+                  <div className="mt-1.5 text-sky-400">
+                    检测到自定义皮肤包 <strong>{customSkinZip.skinName}</strong> ({customSkinZip.name})，云渲染时将自动上传。
                   </div>
                 )}
               </div>
 
               {ghToken && ghUser ? (
-                <div className="toggle-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2">
+                  <div className="flex items-center gap-2 text-xs">
                     {ghUser.avatar_url && (
-                      <img
-                        src={ghUser.avatar_url}
-                        alt=""
-                        style={{ width: 24, height: 24, borderRadius: "50%" }}
-                      />
+                      <img src={ghUser.avatar_url} alt="" className="h-6 w-6 rounded-full" />
                     )}
                     <span>
                       已登录 GitHub：<strong>@{ghUser.login}</strong>
                     </span>
                   </div>
-                  <button className="btn btn-sm btn-ghost" onClick={handleLogoutGitHub}>
-                    <LogOut size={12} />
+                  <Button variant="ghost" size="sm" onClick={handleLogoutGitHub}>
+                    <LogOut className="h-3 w-3" />
                     退出登录
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                  <button className="btn btn-primary" disabled={busy} onClick={handleStartGitHubOAuth}>
-                    <Github size={15} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="default" disabled={busy} onClick={handleStartGitHubOAuth}>
+                    <Github className="h-3.5 w-3.5" />
                     使用 GitHub 登录
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-sm"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setShowPatFallback((v) => !v)}
                   >
                     {showPatFallback ? "收起手动 Token" : "或手动填写 PAT (兜底)"}
-                  </button>
+                  </Button>
                 </div>
               )}
 
               {(showPatFallback || (!ghToken && manualPat)) && (
-                <div className="slide-card-editor">
-                  <label className="field-label">手动 GitHub Token (PAT，仅存本机浏览器 localStorage)</label>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <input
-                      className="input"
+                <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    手动 GitHub Token (PAT，仅存本机浏览器 localStorage)
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
                       type="password"
                       placeholder="ghp_... 或 github_pat_..."
                       value={manualPat}
                       onChange={(e) => setManualPat(e.target.value)}
                     />
-                    <button
-                      className="btn"
+                    <Button
+                      variant="secondary"
                       disabled={busy || !manualPat.trim()}
                       onClick={handleApplyManualPat}
                     >
                       连接
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
 
-              <div className="row-2">
-                <div className="field-group">
-                  <label className="field-label">目标渲染仓库</label>
-                  {repos.length > 0 ? (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      <select
-                        className="select"
-                        value={repos.some((r) => r.name === repoName) ? repoName : "__custom__"}
-                        onChange={(e) => {
-                          if (e.target.value !== "__custom__") setRepoName(e.target.value);
-                        }}
-                      >
-                        <option value="__custom__">新建 / 自定义仓库名...</option>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-medium text-muted-foreground">目标渲染仓库</label>
+                  {repos.length > 0 && (
+                    <Select
+                      value={repos.some((r) => r.name === repoName) ? repoName : "__custom__"}
+                      onValueChange={(v) => {
+                        if (v !== "__custom__") setRepoName(v);
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__custom__">新建 / 自定义仓库名...</SelectItem>
                         {repos.map((r) => (
-                          <option key={r.id} value={r.name}>
+                          <SelectItem key={r.id} value={r.name}>
                             {r.name} {r.private ? "(Private)" : "(Public)"}
-                          </option>
+                          </SelectItem>
                         ))}
-                      </select>
-                      <input
-                        className="input"
-                        value={repoName}
-                        onChange={(e) => setRepoName(e.target.value)}
-                        placeholder="my-maimai-b50-video"
-                      />
-                    </div>
-                  ) : (
-                    <input
-                      className="input"
-                      value={repoName}
-                      onChange={(e) => setRepoName(e.target.value)}
-                      placeholder="my-maimai-b50-video"
-                    />
+                      </SelectContent>
+                    </Select>
                   )}
+                  <Input
+                    value={repoName}
+                    onChange={(e) => setRepoName(e.target.value)}
+                    placeholder="my-maimai-b50-video"
+                  />
                 </div>
-                <div className="field-group">
-                  <label className="field-label">首次自动建库可见性</label>
-                  <select
-                    className="select"
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-medium text-muted-foreground">首次自动建库可见性</label>
+                  <Select
                     value={isPrivate ? "private" : "public"}
-                    onChange={(e) => setIsPrivate(e.target.value === "private")}
+                    onValueChange={(v) => setIsPrivate(v === "private")}
                   >
-                    <option value="public">Public（免费无限时长 + 4 vCPU）</option>
-                    <option value="private">Private（免费 2000 分钟/月）</option>
-                  </select>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="public">Public（免费无限时长 + 4 vCPU）</SelectItem>
+                      <SelectItem value="private">Private（免费 2000 分钟/月）</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
-              <div className="field-group">
-                <label className="field-label">可选：手动指定 b50_url（留空则自动上传 24h 快照）</label>
-                <input
-                  className="input"
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  可选：手动指定 b50_url（留空则自动上传 24h 快照）
+                </label>
+                <Input
                   placeholder="留空自动上传到 b50.bakapiano.com/api/snapshots"
                   value={b50UrlOverride}
                   onChange={(e) => setB50UrlOverride(e.target.value)}
                 />
               </div>
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  className="btn btn-primary"
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="default"
                   disabled={busy || !ghToken}
                   onClick={() => handleCloudRender("snapshot-dispatch")}
                 >
-                  <Play size={14} />
+                  <Play className="h-3.5 w-3.5" />
                   通过 24h 快照触发云渲染 (workflow_dispatch)
-                </button>
-                <button
-                  className="btn btn-accent"
+                </Button>
+                <Button
+                  variant="secondary"
                   disabled={busy || !ghToken}
                   onClick={() => handleCloudRender("commit")}
                 >
-                  <UploadCloud size={14} />
+                  <UploadCloud className="h-3.5 w-3.5" />
                   提交 data/b50.json 并渲染
-                </button>
-                <button className="btn" disabled={busy || !ghToken} onClick={handleCheckRuns}>
-                  <RefreshCw size={13} />
+                </Button>
+                <Button variant="outline" disabled={busy || !ghToken} onClick={handleCheckRuns}>
+                  <RefreshCw className="h-3.5 w-3.5" />
                   刷新进度 & Releases
-                </button>
+                </Button>
               </div>
 
               {runs.length > 0 && (
-                <div className="field-group">
-                  <label className="field-label">最近 Actions 渲染任务</label>
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-muted-foreground">最近 Actions 渲染任务</div>
                   {runs.slice(0, 3).map((r) => (
                     <a
                       key={r.id}
                       href={r.html_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="toggle-row"
-                      style={{ textDecoration: "none" }}
+                      className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs text-foreground hover:bg-accent"
                     >
                       <span>
                         Run #{r.id} · <strong>{r.conclusion || r.status}</strong>
                       </span>
-                      <ExternalLink size={13} />
+                      <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
                     </a>
                   ))}
                 </div>
               )}
 
               {releases.length > 0 && (
-                <div className="field-group">
-                  <label className="field-label">最新 Release 成品视频</label>
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-muted-foreground">最新 Release 成品视频</div>
                   {releases.slice(0, 3).map((rel) => {
                     const mp4 = rel.assets.find((a) => a.name.endsWith(".mp4"));
                     return (
-                      <div key={rel.tag_name} className="toggle-row">
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 700 }}>{rel.name || rel.tag_name}</div>
-                          <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                      <div
+                        key={rel.tag_name}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold">{rel.name || rel.tag_name}</div>
+                          <div className="text-[11px] text-muted-foreground">
                             {mp4 ? `${mp4.name} (${(mp4.size / 1048576).toFixed(1)} MB)` : rel.tag_name}
                           </div>
                         </div>
                         <a
-                          className="btn btn-sm btn-primary"
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
                           href={mp4?.browser_download_url || rel.html_url}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          <Download size={12} />
+                          <Download className="h-3 w-3" />
                           下载 MP4
                         </a>
                       </div>
@@ -738,40 +726,43 @@ export function ExportModal({
                   })}
                 </div>
               )}
-            </>
-          )}
+            </TabsContent>
 
-          {tab === "manual" && (
-            <>
-              <div className="notice-box">
+            <TabsContent value="manual" className="space-y-3.5">
+              <div className="rounded-lg border border-border bg-secondary px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                 无需任何登录，3 步零门槛用自己 GitHub 账号免费渲染：
                 <br />
                 1. 点击下方按钮一键基于模板创建你的个人渲染仓库；
                 <br />
                 2. 点击「下载 b50.json」导出你刚刚编辑好的配置；
                 <br />
-                3. 在你的仓库里替换 <code>data/b50.json</code> 并 Commit，等待约 5 分钟即可在 Releases 下载{" "}
-                <code>b50.mp4</code>。
+                3. 在你的仓库里替换 <code className="font-mono text-foreground">data/b50.json</code> 并 Commit，等待约 5 分钟即可在 Releases 下载{" "}
+                <code className="font-mono text-foreground">b50.mp4</code>。
               </div>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <button className="btn btn-primary" onClick={downloadJson}>
-                  <Download size={14} />
+              <div className="flex flex-wrap gap-2">
+                <Button variant="default" onClick={downloadJson}>
+                  <Download className="h-3.5 w-3.5" />
                   下载 b50.json ({data.b15.length + data.b35.length} 首)
-                </button>
-                <a className="btn" href={TEMPLATE_CREATE_URL} target="_blank" rel="noreferrer">
-                  <Github size={14} />
+                </Button>
+                <a
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-secondary px-3 text-xs font-medium text-foreground hover:bg-accent"
+                  href={TEMPLATE_CREATE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Github className="h-3.5 w-3.5" />
                   一键基于模板创建渲染仓库
-                  <ExternalLink size={12} />
+                  <ExternalLink className="h-3 w-3 text-muted-foreground" />
                 </a>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--green)", fontSize: 12 }}>
-                <CheckCircle2 size={14} />
-                当前已包含全部单曲评语、高潮起止时间、OP/ED 幻灯片与皮肤/主题样式。
+              <div className="flex items-center gap-1.5 text-xs text-emerald-500">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                当前已包含全部单曲评语、高潮起止时间、OP/ED 幻灯片与皮肤样式。
               </div>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+            </TabsContent>
+          </div>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
   );
 }

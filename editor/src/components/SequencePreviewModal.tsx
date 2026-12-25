@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   FastForward,
+  Loader2,
   Maximize2,
   Minimize2,
   Pause,
@@ -38,8 +39,27 @@ import {
   getMusicAudioUrl,
   loadCoverImageCached,
   loadParsedChartCached,
+  prepareAndSeekAudio,
   type ParsedChartBundle,
 } from "../preview-cache";
+import { Button } from "./ui/button";
+
+declare global {
+  interface Window {
+    __B50_SEQUENCE_DEBUG__?: {
+      currentIndex: number;
+      itemId: string;
+      itemKind: string;
+      isPlaying: boolean;
+      isPreparing: boolean;
+      offsetSec: number;
+      audioCurrentTime: number;
+      targetMusicStartSec: number;
+      transitionId: number;
+      totalItems: number;
+    };
+  }
+}
 
 const PREVIEW_W = 1920;
 const PREVIEW_H = 1080;
@@ -102,8 +122,14 @@ export function SequencePreviewModal({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioMgrRef = useRef<AudioManager | null>(null);
 
+  // Strict monotonic transition lock + AbortController + rAF handle (Bug A root-cause fix)
+  const transitionIdRef = useRef(0);
+  const transitionAbortRef = useRef<AbortController | null>(null);
+  const rafRef = useRef<number>(0);
+
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [quickMode, setQuickMode] = useState(false);
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -113,11 +139,12 @@ export function SequencePreviewModal({
   const [screenshotHint, setScreenshotHint] = useState("");
   const [mosaicVersion, setMosaicVersion] = useState(0);
 
+  const itemOffsetRef = useRef(0);
+  const targetMusicStartRef = useRef(0);
   const mosaicCoversRef = useRef<Map<number, SkinDrawableImage>>(new Map());
   const activeBundleRef = useRef<ParsedChartBundle | null>(null);
   const activeCoverRef = useRef<HTMLImageElement | null>(null);
 
-  // Build exact final video sequence: OP -> B35 (#35..#1) -> B15 (#15..#1) -> ED
   const items = useMemo<SequenceItem[]>(() => {
     const list: SequenceItem[] = [];
     const opSlides = data.opSlides ?? [];
@@ -207,14 +234,46 @@ export function SequencePreviewModal({
   const currentItem = items[safeIndex];
   const currentDurSec = itemDurations[safeIndex] ?? 5;
 
-  // Track fullscreen changes
+  // Synchronously cancel any active rAF, audio, hit SFX, and pending transition
+  const haltActivePlayback = useCallback(() => {
+    transitionIdRef.current += 1;
+    transitionAbortRef.current?.abort();
+    transitionAbortRef.current = null;
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    const audioEl = audioElRef.current;
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.oncanplay = null;
+      audioEl.onseeked = null;
+    }
+    audioMgrRef.current?.reset(undefined, true);
+  }, []);
+
+  const jumpToIndex = useCallback(
+    (nextIdx: number, autoPlay?: boolean) => {
+      const clamped = Math.max(0, Math.min(items.length - 1, nextIdx));
+      haltActivePlayback();
+      itemOffsetRef.current = 0;
+      setItemOffsetSec(0);
+      setCurrentIndex(clamped);
+      if (autoPlay !== undefined) setIsPlaying(autoPlay);
+    },
+    [haltActivePlayback, items.length],
+  );
+
+  useEffect(() => {
+    return () => {
+      haltActivePlayback();
+    };
+  }, [haltActivePlayback]);
+
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", onFs);
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
-  // Keyboard shortcuts (Space, Left, Right, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !document.fullscreenElement) {
@@ -223,16 +282,14 @@ export function SequencePreviewModal({
         e.preventDefault();
         setIsPlaying((p) => !p);
       } else if (e.key === "ArrowRight") {
-        setCurrentIndex((i) => Math.min(items.length - 1, i + 1));
-        setItemOffsetSec(0);
+        jumpToIndex(safeIndex + 1);
       } else if (e.key === "ArrowLeft") {
-        setCurrentIndex((i) => Math.max(0, i - 1));
-        setItemOffsetSec(0);
+        jumpToIndex(safeIndex - 1);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items.length, onClose]);
+  }, [jumpToIndex, safeIndex, onClose]);
 
   // Progressive 50-jacket mosaic loading for default OP slide
   useEffect(() => {
@@ -274,12 +331,12 @@ export function SequencePreviewModal({
       return;
     }
     let cancelled = false;
-    setNextPrefetchState(`预加载下一首：${nextItem.entry.title}...`);
+    setNextPrefetchState(`预加载下一首：${nextItem.entry.title}`);
 
-    // Warm next MP3 via hidden preload audio element
     if (preloadAudioElRef.current) {
       const nextUrl = getMusicAudioUrl(nextItem.entry.lxnsMusicId);
-      if (preloadAudioElRef.current.src !== nextUrl) {
+      if (preloadAudioElRef.current.getAttribute("data-target-url") !== nextUrl) {
+        preloadAudioElRef.current.setAttribute("data-target-url", nextUrl);
         preloadAudioElRef.current.src = nextUrl;
         preloadAudioElRef.current.load();
       }
@@ -299,340 +356,390 @@ export function SequencePreviewModal({
     };
   }, [adapter, items, safeIndex]);
 
-  // Render static backdrop whenever item, cover, or skin changes
-  const [assetReadyTick, setAssetReadyTick] = useState(0);
+  const drawBackdropAndConfigureRenderer = useCallback(
+    (item: SequenceItem, cover: HTMLImageElement | null) => {
+      if (!bgCanvasRef.current) {
+        bgCanvasRef.current = document.createElement("canvas");
+        bgCanvasRef.current.width = PREVIEW_W;
+        bgCanvasRef.current.height = PREVIEW_H;
+      }
+      const bgCtx = bgCanvasRef.current.getContext("2d");
+      if (!bgCtx) return;
 
-  useEffect(() => {
-    if (!currentItem) return;
-    let cancelled = false;
+      if (item.kind !== "song") {
+        renderSlideFrame(bgCtx, {
+          data,
+          width: PREVIEW_W,
+          height: PREVIEW_H,
+          manifest: skinManifest,
+          assets: skinAssets,
+          covers: item.kind === "op-default" ? mosaicCoversRef.current : null,
+          slide: item.slide,
+          kind: item.slideKind,
+        });
+        return;
+      }
 
-    if (currentItem.kind !== "song") {
-      activeBundleRef.current = null;
-      activeCoverRef.current = null;
-      setLoadingMsg("");
-      setAssetReadyTick((v) => v + 1);
-      return;
-    }
-
-    const cachedCover = getCachedCoverImage(currentItem.entry.lxnsMusicId);
-    activeCoverRef.current = cachedCover;
-    setLoadingMsg("加载谱面与音频中...");
-
-    Promise.all([
-      loadParsedChartCached(currentItem.entry.lxnsChartId, currentItem.entry.chartIndex),
-      loadCoverImageCached(adapter, currentItem.entry.lxnsMusicId, currentItem.entry.musicId),
-    ]).then(([bundle, cover]) => {
-      if (cancelled) return;
-      activeBundleRef.current = bundle;
-      activeCoverRef.current = cover;
-      setLoadingMsg(bundle ? "" : "暂无在线谱面（曲绘降级展示）");
-      setAssetReadyTick((v) => v + 1);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [adapter, currentItem]);
-
-  // Rebuild cached 1920x1080 static backdrop canvas
-  useEffect(() => {
-    if (!currentItem) return;
-    if (!bgCanvasRef.current) {
-      bgCanvasRef.current = document.createElement("canvas");
-      bgCanvasRef.current.width = PREVIEW_W;
-      bgCanvasRef.current.height = PREVIEW_H;
-    }
-    const bgCtx = bgCanvasRef.current.getContext("2d");
-    if (!bgCtx) return;
-
-    if (currentItem.kind !== "song") {
-      renderSlideFrame(bgCtx, {
-        data,
+      renderClipBackdrop(bgCtx, {
+        entry: item.entry,
+        user: data.user,
+        orderIndex: item.orderIndex,
+        totalCount: item.totalSongs,
+        coverImg: cover,
         width: PREVIEW_W,
         height: PREVIEW_H,
         manifest: skinManifest,
         assets: skinAssets,
-        covers: currentItem.kind === "op-default" ? mosaicCoversRef.current : null,
-        slide: currentItem.slide,
-        kind: currentItem.slideKind,
+        theme: data.theme,
       });
-      return;
-    }
 
-    renderClipBackdrop(bgCtx, {
-      entry: currentItem.entry,
-      user: data.user,
-      orderIndex: currentItem.orderIndex,
-      totalCount: currentItem.totalSongs,
-      coverImg: activeCoverRef.current,
-      width: PREVIEW_W,
-      height: PREVIEW_H,
-      manifest: skinManifest,
-      assets: skinAssets,
-      theme: data.theme,
-    });
-  }, [currentItem, data, skinManifest, skinAssets, skinVersion, assetReadyTick, mosaicVersion]);
-
-  // Configure MainRenderer for active song
-  useEffect(() => {
-    if (!currentItem || currentItem.kind !== "song") return;
-    const m = getSkinStageMetrics(
-      skinManifest,
-      PREVIEW_W,
-      PREVIEW_H,
-      currentItem.entry.section,
-      data.theme,
-    );
-    if (!chartCanvasRef.current) {
-      chartCanvasRef.current = document.createElement("canvas");
-    }
-    if (!rendererRef.current) {
-      const sensorUrl = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/assets/maimai/chart/sensor.webp`;
-      rendererRef.current = new MainRenderer(chartCanvasRef.current, {
-        sensorImagePath: sensorUrl,
-        showStatistics: false,
-      });
-    }
-    const r = rendererRef.current;
-    r.resizeToSize(m.chartSize, 1);
-    r.setHiSpeed(currentItem.entry.hiSpeed ?? data.settings.hiSpeed);
-    r.setAlwaysKeepHiSpeed(false);
-    r.setSlideDelay(0);
-    r.setPlaybackSpeed(1);
-    r.setSlideRotation(true);
-    r.setMirrorMode(data.settings.mirrorMode ?? "none");
-    r.setJudgmentLineDesign("sensor");
-    r.setPinkSlideStart(data.settings.pinkSlideStart ?? false);
-    r.setHighlightExNotes(data.settings.highlightExNotes ?? true);
-    r.setNormalColorBreakSlide(false);
-    r.setShowFireworks(data.settings.showFireworks ?? true);
-    r.setShowHitEffect(data.settings.showHitEffect ?? true);
-  }, [currentItem, data.settings, data.theme, skinManifest, skinVersion]);
-
-  // Draw one frame at offsetSec inside currentItem (with smooth head/tail fade)
-  const drawFrame = (
-    offsetSec: number,
-    timeline: TimingTimeline | null,
-    startChartMs: number,
-  ) => {
-    const mainCtx = mainCanvasRef.current?.getContext("2d");
-    const bgCanvas = bgCanvasRef.current;
-    if (!mainCtx || !bgCanvas || !currentItem) return;
-
-    mainCtx.drawImage(bgCanvas, 0, 0);
-
-    if (currentItem.kind === "song") {
       const m = getSkinStageMetrics(
         skinManifest,
         PREVIEW_W,
         PREVIEW_H,
-        currentItem.entry.section,
+        item.entry.section,
         data.theme,
       );
-      const bundle = activeBundleRef.current;
-      if (bundle && rendererRef.current && timeline && chartCanvasRef.current) {
-        const chartMs = startChartMs + offsetSec * 1000;
-        const beats = timeline.beatFromMs(chartMs);
-        rendererRef.current.renderFrame(bundle.chart, beats, 4);
+      if (!chartCanvasRef.current) {
+        chartCanvasRef.current = document.createElement("canvas");
+      }
+      if (!rendererRef.current) {
+        const sensorUrl = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/assets/maimai/chart/sensor.webp`;
+        rendererRef.current = new MainRenderer(chartCanvasRef.current, {
+          sensorImagePath: sensorUrl,
+          showStatistics: false,
+        });
+      }
+      const r = rendererRef.current;
+      r.resizeToSize(m.chartSize, 1);
+      r.setHiSpeed(item.entry.hiSpeed ?? data.settings.hiSpeed);
+      r.setAlwaysKeepHiSpeed(false);
+      r.setSlideDelay(0);
+      r.setPlaybackSpeed(1);
+      r.setSlideRotation(true);
+      r.setMirrorMode(data.settings.mirrorMode ?? "none");
+      r.setJudgmentLineDesign("sensor");
+      r.setPinkSlideStart(data.settings.pinkSlideStart ?? false);
+      r.setHighlightExNotes(data.settings.highlightExNotes ?? true);
+      r.setNormalColorBreakSlide(false);
+      r.setShowFireworks(data.settings.showFireworks ?? true);
+      r.setShowHitEffect(data.settings.showHitEffect ?? true);
+    },
+    [data, skinManifest, skinAssets],
+  );
 
-        const cx = m.chartX + m.chartSize / 2;
-        const cy = m.chartY + m.chartSize / 2;
-        const clipR = m.chartSize * 0.495;
-        mainCtx.save();
-        mainCtx.beginPath();
-        if (m.clipCircle) {
-          mainCtx.arc(cx, cy, clipR, 0, Math.PI * 2);
-        } else {
-          mainCtx.rect(m.chartX, m.chartY, m.chartSize, m.chartSize);
+  const drawFrame = useCallback(
+    (
+      item: SequenceItem,
+      durSec: number,
+      offsetSec: number,
+      bundle: ParsedChartBundle | null,
+      timeline: TimingTimeline | null,
+      startChartMs: number,
+    ) => {
+      const mainCtx = mainCanvasRef.current?.getContext("2d");
+      const bgCanvas = bgCanvasRef.current;
+      if (!mainCtx || !bgCanvas) return;
+
+      mainCtx.drawImage(bgCanvas, 0, 0);
+
+      if (item.kind === "song") {
+        const m = getSkinStageMetrics(
+          skinManifest,
+          PREVIEW_W,
+          PREVIEW_H,
+          item.entry.section,
+          data.theme,
+        );
+        if (bundle && rendererRef.current && timeline && chartCanvasRef.current) {
+          const chartMs = startChartMs + offsetSec * 1000;
+          const beats = timeline.beatFromMs(chartMs);
+          rendererRef.current.renderFrame(bundle.chart, beats, 4);
+
+          const cx = m.chartX + m.chartSize / 2;
+          const cy = m.chartY + m.chartSize / 2;
+          const clipR = m.chartSize * 0.495;
+          mainCtx.save();
+          mainCtx.beginPath();
+          if (m.clipCircle) {
+            mainCtx.arc(cx, cy, clipR, 0, Math.PI * 2);
+          } else {
+            mainCtx.rect(m.chartX, m.chartY, m.chartSize, m.chartSize);
+          }
+          mainCtx.clip();
+          mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY, m.chartSize, m.chartSize);
+          mainCtx.restore();
         }
-        mainCtx.clip();
-        mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY, m.chartSize, m.chartSize);
-        mainCtx.restore();
+
+        const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, durSec)));
+        renderClipForeground(mainCtx, {
+          manifest: skinManifest,
+          assets: skinAssets,
+          width: PREVIEW_W,
+          height: PREVIEW_H,
+          progress,
+          section: item.entry.section,
+          theme: data.theme,
+          drawStageRing: true,
+        });
       }
 
-      const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, currentDurSec)));
-      renderClipForeground(mainCtx, {
-        manifest: skinManifest,
-        assets: skinAssets,
-        width: PREVIEW_W,
-        height: PREVIEW_H,
-        progress,
-        section: currentItem.entry.section,
-        theme: data.theme,
-        drawStageRing: true,
-      });
+      const fadeSec = Math.min(data.settings.audioFadeSec ?? 0.6, durSec * 0.25, 0.7);
+      if (fadeSec > 0.05) {
+        let fadeAlpha = 0;
+        if (offsetSec < fadeSec) {
+          fadeAlpha = 1 - offsetSec / fadeSec;
+        } else if (offsetSec > durSec - fadeSec) {
+          fadeAlpha = (offsetSec - (durSec - fadeSec)) / fadeSec;
+        }
+        if (fadeAlpha > 0.01) {
+          mainCtx.save();
+          mainCtx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, Math.max(0, fadeAlpha)).toFixed(3)})`;
+          mainCtx.fillRect(0, 0, PREVIEW_W, PREVIEW_H);
+          mainCtx.restore();
+        }
+      }
+    },
+    [data.settings.audioFadeSec, data.theme, skinManifest, skinAssets],
+  );
+
+  // Re-render OP default mosaic cleanly without restarting playback clock
+  useEffect(() => {
+    if (currentItem?.kind === "op-default") {
+      drawBackdropAndConfigureRenderer(currentItem, null);
+      if (!isPlaying) {
+        drawFrame(currentItem, currentDurSec, itemOffsetRef.current, null, null, 0);
+      }
     }
+  }, [mosaicVersion, currentItem, currentDurSec, isPlaying, drawBackdropAndConfigureRenderer, drawFrame]);
 
-    // Smooth visual fade-in / fade-out transition
-    const fadeSec = Math.min(data.settings.audioFadeSec ?? 0.6, currentDurSec * 0.25, 0.7);
-    if (fadeSec > 0.05) {
-      let fadeAlpha = 0;
-      if (offsetSec < fadeSec) {
-        fadeAlpha = 1 - offsetSec / fadeSec;
-      } else if (offsetSec > currentDurSec - fadeSec) {
-        fadeAlpha = (offsetSec - (currentDurSec - fadeSec)) / fadeSec;
-      }
-      if (fadeAlpha > 0.01) {
-        mainCtx.save();
-        mainCtx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, Math.max(0, fadeAlpha)).toFixed(3)})`;
-        mainCtx.fillRect(0, 0, PREVIEW_W, PREVIEW_H);
-        mainCtx.restore();
-      }
-    }
-  };
+  // Expose lightweight debug telemetry for automated E2E verification
+  useEffect(() => {
+    window.__B50_SEQUENCE_DEBUG__ = {
+      currentIndex: safeIndex,
+      itemId: currentItem?.id ?? "",
+      itemKind: currentItem?.kind ?? "",
+      isPlaying,
+      isPreparing,
+      offsetSec: itemOffsetSec,
+      audioCurrentTime: audioElRef.current?.currentTime ?? 0,
+      targetMusicStartSec: targetMusicStartRef.current,
+      transitionId: transitionIdRef.current,
+      totalItems: items.length,
+    };
+  });
 
-  // Playback loop
+  // Main unified transition & playback state machine (strict monotonic transitionId + AbortController)
   useEffect(() => {
     if (!currentItem) return;
 
-    const bundle = currentItem.kind === "song" ? activeBundleRef.current : null;
-    const clipWin =
-      currentItem.kind === "song" && bundle
-        ? selectHighlightWindow(bundle.chart, currentDurSec, currentItem.entry.clipStartSec)
-        : null;
-    const timeline = bundle ? new TimingTimeline(bundle.chart.bpm, bundle.chart.bpmEvents) : null;
-    const startChartMs = clipWin?.startChartMs ?? 0;
-    const musicStartSec =
-      clipWin?.musicStartSec ?? (currentItem.kind === "song" ? currentItem.entry.clipStartSec ?? 0 : 0);
+    haltActivePlayback();
+    const myTransitionId = transitionIdRef.current;
+    const ac = new AbortController();
+    transitionAbortRef.current = ac;
+    const isStillValid = () => !ac.signal.aborted && transitionIdRef.current === myTransitionId;
 
-    if (!isPlaying) {
-      drawFrame(itemOffsetSec, timeline, startChartMs);
-      audioElRef.current?.pause();
-      audioMgrRef.current?.reset(undefined, true);
-      return;
-    }
+    const runTransition = async () => {
+      const startOffset = Math.max(0, Math.min(currentDurSec - 0.05, itemOffsetRef.current));
+      let bundle: ParsedChartBundle | null = null;
+      let cover: HTMLImageElement | null = null;
 
-    let disposed = false;
-    let rafId = 0;
-    const startWall = performance.now() - itemOffsetSec * 1000;
-    const audioEl = audioElRef.current;
-    const baseMusicVol = Math.max(0, Math.min(1, data.settings.musicVolume ?? 0.78));
-    const fadeSec = Math.min(data.settings.audioFadeSec ?? 0.6, currentDurSec * 0.25, 0.7);
+      if (currentItem.kind === "song") {
+        setIsPreparing(true);
+        setLoadingMsg("加载谱面与音频...");
+        cover = getCachedCoverImage(currentItem.entry.lxnsMusicId);
+        // Immediately render provisional frame so switching feels instantaneous
+        drawBackdropAndConfigureRenderer(currentItem, cover);
+        drawFrame(currentItem, currentDurSec, startOffset, null, null, 0);
 
-    const startAudio = async () => {
-      if (currentItem.kind !== "song") {
-        audioEl?.pause();
-        audioMgrRef.current?.reset(undefined, true);
-        return;
-      }
-
-      if (sfxEnabled) {
-        if (!audioCtxRef.current) {
-          audioCtxRef.current = new AudioContext();
-        }
-        if (audioCtxRef.current.state === "suspended") {
-          await audioCtxRef.current.resume().catch(() => {});
-        }
-        if (!audioMgrRef.current) {
-          const mgr = new AudioManager({
-            audioContext: audioCtxRef.current,
-            outputNode: audioCtxRef.current.destination,
-            initialVolume: (data.settings.sfxVolume ?? 0.42) * 0.65,
-            initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
-          });
-          await mgr.init();
-          mgr.setEnabled(true);
-          mgr.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
-          audioMgrRef.current = mgr;
-        } else {
-          audioMgrRef.current.setEnabled(true);
-          audioMgrRef.current.setVolume((data.settings.sfxVolume ?? 0.42) * 0.65);
-          audioMgrRef.current.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
-        }
-        audioMgrRef.current.reset(startChartMs + itemOffsetSec * 1000, true);
-      }
-
-      if (audioEl && !disposed) {
-        const targetSrc = getMusicAudioUrl(currentItem.entry.lxnsMusicId);
-        if (audioEl.src !== targetSrc) {
-          audioEl.src = targetSrc;
-        }
-        audioEl.volume = fadeSec > 0.05 && itemOffsetSec < fadeSec ? 0.05 : baseMusicVol;
-        const targetSec = Math.max(0, musicStartSec + itemOffsetSec);
-        try {
-          if (Math.abs(audioEl.currentTime - targetSec) > 0.2) {
-            audioEl.currentTime = targetSec;
-          }
-          await audioEl.play();
-        } catch {
-          // Visual playback continues smoothly if browser blocks audio
-        }
-      }
-    };
-
-    void startAudio();
-
-    const tick = (now: number) => {
-      if (disposed) return;
-
-      let offsetSec: number;
-      if (
-        currentItem.kind === "song" &&
-        audioEl &&
-        !audioEl.paused &&
-        Number.isFinite(audioEl.currentTime) &&
-        audioEl.currentTime >= musicStartSec - 0.1
-      ) {
-        offsetSec = audioEl.currentTime - musicStartSec;
+        const [loadedBundle, loadedCover] = await Promise.all([
+          loadParsedChartCached(currentItem.entry.lxnsChartId, currentItem.entry.chartIndex),
+          loadCoverImageCached(adapter, currentItem.entry.lxnsMusicId, currentItem.entry.musicId),
+        ]);
+        if (!isStillValid()) return;
+        bundle = loadedBundle;
+        cover = loadedCover;
+        activeBundleRef.current = bundle;
+        activeCoverRef.current = cover;
+        setLoadingMsg(bundle ? "" : "暂无在线谱面（曲绘降级）");
       } else {
-        offsetSec = (now - startWall) / 1000;
+        activeBundleRef.current = null;
+        activeCoverRef.current = null;
+        targetMusicStartRef.current = 0;
+        setLoadingMsg("");
       }
 
-      if (offsetSec >= currentDurSec) {
-        audioEl?.pause();
-        audioMgrRef.current?.reset(undefined, true);
-        if (safeIndex + 1 < items.length) {
-          setCurrentIndex(safeIndex + 1);
-          setItemOffsetSec(0);
-        } else {
-          setIsPlaying(false);
-          setItemOffsetSec(currentDurSec);
-          drawFrame(currentDurSec, timeline, startChartMs);
-        }
+      drawBackdropAndConfigureRenderer(currentItem, cover);
+
+      const clipWin =
+        currentItem.kind === "song" && bundle
+          ? selectHighlightWindow(bundle.chart, currentDurSec, currentItem.entry.clipStartSec)
+          : null;
+      const timeline = bundle ? new TimingTimeline(bundle.chart.bpm, bundle.chart.bpmEvents) : null;
+      const startChartMs = clipWin?.startChartMs ?? 0;
+      const musicStartSec =
+        clipWin?.musicStartSec ??
+        (currentItem.kind === "song" ? currentItem.entry.clipStartSec ?? 0 : 0);
+      targetMusicStartRef.current = musicStartSec;
+
+      drawFrame(currentItem, currentDurSec, startOffset, bundle, timeline, startChartMs);
+
+      if (!isPlaying) {
+        setIsPreparing(false);
         return;
       }
 
-      const clamped = Math.max(0, offsetSec);
+      const audioEl = audioElRef.current;
+      const baseMusicVol = Math.max(0, Math.min(1, data.settings.musicVolume ?? 0.78));
+      const fadeSec = Math.min(data.settings.audioFadeSec ?? 0.6, currentDurSec * 0.25, 0.7);
+      let audioStarted = false;
 
-      // Smooth audio fade envelope
-      if (currentItem.kind === "song" && audioEl && !audioEl.paused && fadeSec > 0.05) {
-        let gain = 1;
-        if (clamped < fadeSec) gain = clamped / fadeSec;
-        else if (clamped > currentDurSec - fadeSec) gain = (currentDurSec - clamped) / fadeSec;
-        audioEl.volume = Math.max(0, Math.min(1, baseMusicVol * Math.max(0, Math.min(1, gain))));
+      if (currentItem.kind === "song") {
+        if (sfxEnabled) {
+          if (!audioCtxRef.current) {
+            audioCtxRef.current = new AudioContext();
+          }
+          if (audioCtxRef.current.state === "suspended") {
+            await audioCtxRef.current.resume().catch(() => {});
+          }
+          if (!isStillValid()) return;
+
+          if (!audioMgrRef.current) {
+            const mgr = new AudioManager({
+              audioContext: audioCtxRef.current,
+              outputNode: audioCtxRef.current.destination,
+              initialVolume: (data.settings.sfxVolume ?? 0.42) * 0.65,
+              initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
+            });
+            await mgr.init();
+            if (!isStillValid()) return;
+            mgr.setEnabled(true);
+            mgr.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
+            audioMgrRef.current = mgr;
+          } else {
+            audioMgrRef.current.setEnabled(true);
+            audioMgrRef.current.setVolume((data.settings.sfxVolume ?? 0.42) * 0.65);
+            audioMgrRef.current.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
+          }
+        }
+
+        if (audioEl && isStillValid()) {
+          const targetUrl = getMusicAudioUrl(currentItem.entry.lxnsMusicId);
+          const targetSeekSec = Math.max(0, musicStartSec + startOffset);
+          // Await loadedmetadata + seeked BEFORE starting rAF clock!
+          const seekRes = await prepareAndSeekAudio(audioEl, targetUrl, targetSeekSec, ac.signal);
+          if (!isStillValid()) return;
+
+          audioEl.volume = fadeSec > 0.05 && startOffset < fadeSec ? 0.05 : baseMusicVol;
+          if (seekRes.ok) {
+            try {
+              await audioEl.play();
+              audioStarted = isStillValid() && !audioEl.paused;
+            } catch {
+              audioStarted = false;
+            }
+          }
+        }
       }
 
-      setItemOffsetSec(clamped);
-      drawFrame(clamped, timeline, startChartMs);
-
-      if (
-        currentItem.kind === "song" &&
-        sfxEnabled &&
-        audioMgrRef.current &&
-        bundle &&
-        bundle.preparedEvents.length > 0
-      ) {
-        audioMgrRef.current.schedule(bundle.preparedEvents, startChartMs + clamped * 1000, 1);
+      if (!isStillValid()) {
+        audioEl?.pause();
+        return;
       }
 
-      rafId = requestAnimationFrame(tick);
+      setIsPreparing(false);
+
+      if (currentItem.kind === "song" && sfxEnabled) {
+        audioMgrRef.current?.reset(startChartMs + startOffset * 1000, true);
+      }
+
+      const startWall = performance.now() - startOffset * 1000;
+
+      const tick = (now: number) => {
+        if (!isStillValid()) return;
+
+        let offsetSec: number;
+        if (
+          currentItem.kind === "song" &&
+          audioStarted &&
+          audioEl &&
+          !audioEl.paused &&
+          Number.isFinite(audioEl.currentTime) &&
+          audioEl.currentTime >= musicStartSec - 0.15
+        ) {
+          offsetSec = audioEl.currentTime - musicStartSec;
+        } else {
+          offsetSec = (now - startWall) / 1000;
+        }
+
+        if (offsetSec >= currentDurSec) {
+          audioEl?.pause();
+          audioMgrRef.current?.reset(undefined, true);
+          if (safeIndex + 1 < items.length) {
+            itemOffsetRef.current = 0;
+            setItemOffsetSec(0);
+            setCurrentIndex(safeIndex + 1);
+          } else {
+            itemOffsetRef.current = currentDurSec;
+            setItemOffsetSec(currentDurSec);
+            setIsPlaying(false);
+            drawFrame(currentItem, currentDurSec, currentDurSec, bundle, timeline, startChartMs);
+          }
+          return;
+        }
+
+        const clamped = Math.max(0, offsetSec);
+        itemOffsetRef.current = clamped;
+
+        if (currentItem.kind === "song" && audioStarted && audioEl && !audioEl.paused && fadeSec > 0.05) {
+          let gain = 1;
+          if (clamped < fadeSec) gain = clamped / fadeSec;
+          else if (clamped > currentDurSec - fadeSec) gain = (currentDurSec - clamped) / fadeSec;
+          audioEl.volume = Math.max(0, Math.min(1, baseMusicVol * Math.max(0, Math.min(1, gain))));
+        }
+
+        setItemOffsetSec(clamped);
+        drawFrame(currentItem, currentDurSec, clamped, bundle, timeline, startChartMs);
+
+        if (
+          currentItem.kind === "song" &&
+          sfxEnabled &&
+          audioMgrRef.current &&
+          bundle &&
+          bundle.preparedEvents.length > 0
+        ) {
+          audioMgrRef.current.schedule(bundle.preparedEvents, startChartMs + clamped * 1000, 1);
+        }
+
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    void runTransition();
+
     return () => {
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      audioEl?.pause();
+      ac.abort();
+      cancelAnimationFrame(rafRef.current);
+      audioElRef.current?.pause();
       audioMgrRef.current?.reset(undefined, true);
     };
   }, [
+    adapter,
+    currentItem,
+    currentDurSec,
     isPlaying,
     safeIndex,
-    currentDurSec,
+    items.length,
     sfxEnabled,
-    assetReadyTick,
     skinVersion,
-    mosaicVersion,
+    data.settings.musicVolume,
+    data.settings.sfxVolume,
+    data.settings.audioFadeSec,
+    haltActivePlayback,
+    drawBackdropAndConfigureRenderer,
+    drawFrame,
   ]);
 
   const handleToggleFullscreen = async () => {
@@ -644,7 +751,7 @@ export function SequencePreviewModal({
         await containerRef.current.requestFullscreen();
       }
     } catch {
-      // ignore unsupported fullscreen
+      // ignore
     }
   };
 
@@ -664,148 +771,182 @@ export function SequencePreviewModal({
         a.download = `b50-1080p-${safeName}.png`;
         a.click();
         URL.revokeObjectURL(url);
-        setScreenshotHint("已保存 1920×1080 PNG 截图");
+        setScreenshotHint("已保存 1920×1080 PNG");
         window.setTimeout(() => setScreenshotHint(""), 2500);
       }, "image/png");
     } catch {
-      setScreenshotHint("截图受跨域限制，请确认封面经代理加载");
+      setScreenshotHint("截图受跨域限制");
     }
   };
 
   const globalElapsedSec = (cumulativeStarts[safeIndex] ?? 0) + Math.min(itemOffsetSec, currentDurSec);
 
   return (
-    <div className="cinema-backdrop" ref={containerRef}>
+    <div
+      ref={containerRef}
+      data-testid="sequence-preview-modal"
+      className="fixed inset-0 z-50 flex flex-col gap-2.5 bg-zinc-950 p-3 sm:p-4 text-zinc-100"
+    >
       <audio ref={audioElRef} preload="auto" crossOrigin="anonymous" />
       <audio ref={preloadAudioElRef} preload="auto" crossOrigin="anonymous" />
 
       {/* Top Cinema Header */}
-      <div className="cinema-header">
-        <div className="cinema-title-group">
-          <span className="brand-pill">纯前端成片预览 · 1080p60</span>
-          <strong className="cinema-now-title">{currentItem?.label}</strong>
-          <span className="cinema-now-sub">{currentItem?.subLabel}</span>
-          {loadingMsg && <span className="cinema-status-chip">{loadingMsg}</span>}
-          {!loadingMsg && nextPrefetchState && (
-            <span className="cinema-status-chip">{nextPrefetchState}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-zinc-900 px-2 py-0.5 text-[11px] font-semibold text-zinc-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            成片预览 · 1080p60
+          </span>
+          <strong
+            className="max-w-[340px] truncate text-sm font-semibold text-white"
+            data-testid="seq-current-title"
+          >
+            {currentItem?.label}
+          </strong>
+          <span className="text-xs text-zinc-400 hidden sm:inline">{currentItem?.subLabel}</span>
+          {(isPreparing || loadingMsg) && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300">
+              {isPreparing && <Loader2 className="h-3 w-3 animate-spin" />}
+              {loadingMsg || "缓冲切换中..."}
+            </span>
+          )}
+          {!isPreparing && !loadingMsg && nextPrefetchState && (
+            <span className="hidden md:inline-flex rounded-md border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[11px] text-zinc-400">
+              {nextPrefetchState}
+            </span>
           )}
           {screenshotHint && (
-            <span className="cinema-status-chip" style={{ color: "#4ade80" }}>
+            <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-400">
               {screenshotHint}
             </span>
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button
-            className={`btn btn-sm ${quickMode ? "btn-accent" : ""}`}
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant={quickMode ? "default" : "secondary"}
+            size="sm"
             onClick={() => {
-              setQuickMode((v) => !v);
+              itemOffsetRef.current = 0;
               setItemOffsetSec(0);
+              setQuickMode((v) => !v);
             }}
-            title="切换完整时长与 4 秒/首快速速览"
+            data-testid="seq-quick-mode-btn"
           >
-            <FastForward size={13} />
+            <FastForward className="h-3.5 w-3.5" />
             {quickMode ? "快速速览 (4s/首)" : `完整时长 (${data.settings.clipDurationSec}s/首)`}
-          </button>
-          <button className="btn btn-sm" onClick={handleScreenshotPng} title="下载当前 1920×1080 帧截图">
-            <Camera size={13} />
-            截图 PNG
-          </button>
-          <button className="btn btn-sm" onClick={handleToggleFullscreen} title="切换全屏">
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            {isFullscreen ? "退出全屏" : "全屏"}
-          </button>
-          <button className="btn btn-ghost btn-icon" onClick={onClose} title="关闭预览 (Esc)">
-            <X size={18} />
-          </button>
+          </Button>
+          <Button variant="secondary" size="sm" onClick={handleScreenshotPng}>
+            <Camera className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">截图 PNG</span>
+          </Button>
+          <Button variant="secondary" size="sm" onClick={handleToggleFullscreen}>
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">{isFullscreen ? "退出全屏" : "全屏"}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              haltActivePlayback();
+              onClose();
+            }}
+            data-testid="seq-close-btn"
+            aria-label="关闭预览"
+          >
+            <X className="h-4 w-4" />
+          </Button>
         </div>
       </div>
 
       {/* Center 16:9 1920x1080 Stage */}
-      <div className="cinema-stage-wrap">
+      <div className="flex flex-1 min-h-0 items-center justify-center overflow-hidden">
         <canvas
           ref={mainCanvasRef}
           width={PREVIEW_W}
           height={PREVIEW_H}
-          className="cinema-canvas"
+          className="max-h-full max-w-full aspect-video rounded-xl border border-white/15 bg-black shadow-2xl cursor-pointer"
           onClick={() => setIsPlaying((p) => !p)}
         />
       </div>
 
-      {/* Bottom Transport & Scrubbable Sequence Timeline */}
-      <div className="cinema-controls">
-        <div className="cinema-transport-row">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button
-              className="btn btn-sm"
+      {/* Bottom Transport & Scrubbable Sequence Bar */}
+      <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-zinc-900/95 px-3.5 py-2.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={safeIndex <= 0}
-              onClick={() => {
-                setCurrentIndex((i) => Math.max(0, i - 1));
-                setItemOffsetSec(0);
-              }}
-              title="上一片段 (←)"
+              onClick={() => jumpToIndex(safeIndex - 1)}
+              data-testid="seq-prev-btn"
             >
-              <SkipBack size={14} />
+              <SkipBack className="h-3.5 w-3.5" />
               上一首
-            </button>
-            <button
-              className="btn btn-primary"
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
               onClick={() => {
                 if (!isPlaying && safeIndex === items.length - 1 && itemOffsetSec >= currentDurSec - 0.05) {
-                  setCurrentIndex(0);
-                  setItemOffsetSec(0);
+                  jumpToIndex(0, true);
+                } else {
+                  setIsPlaying((p) => !p);
                 }
-                setIsPlaying((p) => !p);
               }}
-              title="播放 / 暂停 (Space)"
+              data-testid="seq-play-btn"
             >
-              {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {isPlaying ? "暂停" : "播放"}
-            </button>
-            <button
-              className="btn btn-sm"
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={safeIndex >= items.length - 1}
-              onClick={() => {
-                setCurrentIndex((i) => Math.min(items.length - 1, i + 1));
-                setItemOffsetSec(0);
-              }}
-              title="下一片段 (→)"
+              onClick={() => jumpToIndex(safeIndex + 1)}
+              data-testid="seq-next-btn"
             >
               下一首
-              <SkipForward size={14} />
-            </button>
-            <button
-              className={`btn btn-sm ${sfxEnabled ? "" : "btn-ghost"}`}
+              <SkipForward className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant={sfxEnabled ? "secondary" : "ghost"}
+              size="sm"
               onClick={() => setSfxEnabled((v) => !v)}
             >
-              {sfxEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-              打击音 {sfxEnabled ? "开" : "关"}
-            </button>
+              {sfxEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">打击音 {sfxEnabled ? "开" : "关"}</span>
+            </Button>
           </div>
 
-          <div className="time-readout">
-            片段 {safeIndex + 1} / {items.length} · 本段 {itemOffsetSec.toFixed(1)}s /{" "}
+          <div
+            className="rounded-md bg-zinc-950 border border-white/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 tabular-nums"
+            data-testid="seq-readout"
+          >
+            {safeIndex + 1} / {items.length} · 本段 {itemOffsetSec.toFixed(1)}s /{" "}
             {currentDurSec.toFixed(1)}s · 总计 {formatClock(globalElapsedSec)} /{" "}
             {formatClock(totalDurationSec)}
           </div>
         </div>
 
-        {/* Scrubbable Multi-Segment Sequence Bar */}
-        <div className="cinema-timeline-bar" title="点击任意片段直接跳转">
+        {/* Multi-segment scrubbable timeline */}
+        <div
+          className="flex h-4 w-full items-stretch gap-[2px] rounded-md border border-white/10 bg-zinc-950 p-[2px]"
+          data-testid="seq-timeline"
+        >
           {items.map((it, idx) => {
             const dur = itemDurations[idx] ?? 1;
             const widthPct = (dur / Math.max(0.1, totalDurationSec)) * 100;
             const isActive = idx === safeIndex;
             const isPast = idx < safeIndex;
-            const segType =
+            const fillColor =
               it.kind === "song"
                 ? it.entry.section === "b15"
-                  ? "seg-b15"
-                  : "seg-b35"
+                  ? "bg-sky-400"
+                  : "bg-pink-400"
                 : it.kind === "ed-slide"
-                  ? "seg-ed"
-                  : "seg-op";
+                  ? "bg-violet-400"
+                  : "bg-amber-400";
             const fillPct = isPast
               ? 100
               : isActive
@@ -816,29 +957,38 @@ export function SequencePreviewModal({
               <button
                 key={it.id}
                 type="button"
-                className={`cinema-seg ${segType} ${isActive ? "active" : ""}`}
+                data-testid={`seq-seg-${idx}`}
+                className={`relative min-w-[3px] overflow-hidden rounded-[2px] bg-zinc-800 cursor-pointer transition-transform hover:scale-y-125 ${
+                  isActive ? "ring-1 ring-white z-10" : ""
+                }`}
                 style={{ width: `${widthPct}%` }}
                 title={`${idx + 1}. ${it.label} (${dur.toFixed(1)}s)`}
-                onClick={() => {
-                  setCurrentIndex(idx);
-                  setItemOffsetSec(0);
-                  setIsPlaying(true);
-                }}
+                onClick={() => jumpToIndex(idx, true)}
               >
-                <span className="cinema-seg-fill" style={{ width: `${fillPct}%` }} />
+                <span className={`block h-full ${fillColor}`} style={{ width: `${fillPct}%` }} />
               </button>
             );
           })}
         </div>
 
-        <div className="cinema-legend-row">
-          <span>
-            <i className="legend-dot seg-op" /> OP 片头
-            <i className="legend-dot seg-b35" style={{ marginLeft: 12 }} /> OLD B35
-            <i className="legend-dot seg-b15" style={{ marginLeft: 12 }} /> NEW B15
-            <i className="legend-dot seg-ed" style={{ marginLeft: 12 }} /> ED 片尾
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+          <span className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <i className="inline-block h-2 w-2 rounded-[2px] bg-amber-400" /> OP
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="inline-block h-2 w-2 rounded-[2px] bg-pink-400" /> OLD B35
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="inline-block h-2 w-2 rounded-[2px] bg-sky-400" /> NEW B15
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <i className="inline-block h-2 w-2 rounded-[2px] bg-violet-400" /> ED
+            </span>
           </span>
-          <span>点击任意分段秒跳 · Space 暂停/继续 · ←/→ 切歌 · 零服务器纯浏览器 60fps 渲染</span>
+          <span className="hidden sm:inline">
+            点击任意分段秒跳 · Space 暂停/播放 · ←/→ 切歌 · 纯浏览器 60fps 渲染
+          </span>
         </div>
       </div>
     </div>

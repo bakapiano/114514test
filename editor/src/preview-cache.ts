@@ -125,6 +125,106 @@ export function getMusicAudioUrl(lxnsMusicId: number): string {
 }
 
 /**
+ * Safely swaps `<audio>` source (if changed), awaits `loadedmetadata` so the browser
+ * never silently ignores `currentTime = targetSec`, and awaits `seeked` (with a safe
+ * timeout) while honoring an `AbortSignal` on every step.
+ */
+export async function prepareAndSeekAudio(
+  audioEl: HTMLAudioElement,
+  targetUrl: string,
+  targetSec: number,
+  signal: AbortSignal,
+  opts?: { metadataTimeoutMs?: number; seekTimeoutMs?: number },
+): Promise<{ ok: boolean; aborted: boolean; currentTime: number }> {
+  if (signal.aborted) {
+    return { ok: false, aborted: true, currentTime: 0 };
+  }
+
+  const metadataTimeoutMs = opts?.metadataTimeoutMs ?? 1800;
+  const seekTimeoutMs = opts?.seekTimeoutMs ?? 350;
+
+  const prevUrl = audioEl.getAttribute("data-target-url") || "";
+  if (prevUrl !== targetUrl) {
+    audioEl.pause();
+    audioEl.setAttribute("data-target-url", targetUrl);
+    audioEl.src = targetUrl;
+    audioEl.load();
+  }
+
+  // Wait for HAVE_METADATA (readyState >= 1) before touching currentTime
+  if (audioEl.readyState < 1) {
+    await new Promise<void>((resolve) => {
+      if (signal.aborted || audioEl.readyState >= 1) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        audioEl.removeEventListener("loadedmetadata", done);
+        audioEl.removeEventListener("canplay", done);
+        audioEl.removeEventListener("error", done);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, metadataTimeoutMs);
+      audioEl.addEventListener("loadedmetadata", done, { once: true });
+      audioEl.addEventListener("canplay", done, { once: true });
+      audioEl.addEventListener("error", done, { once: true });
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  if (signal.aborted) {
+    return { ok: false, aborted: true, currentTime: audioEl.currentTime || 0 };
+  }
+
+  if (audioEl.readyState < 1) {
+    return { ok: false, aborted: false, currentTime: Math.max(0, targetSec) };
+  }
+
+  const maxDur =
+    Number.isFinite(audioEl.duration) && audioEl.duration > 0.2 ? audioEl.duration - 0.1 : Infinity;
+  const clampedTarget = Math.max(0, Math.min(maxDur, targetSec));
+
+  if (Math.abs(audioEl.currentTime - clampedTarget) > 0.08) {
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        audioEl.removeEventListener("seeked", done);
+        audioEl.removeEventListener("error", done);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, seekTimeoutMs);
+      audioEl.addEventListener("seeked", done, { once: true });
+      audioEl.addEventListener("error", done, { once: true });
+      signal.addEventListener("abort", done, { once: true });
+      try {
+        audioEl.currentTime = clampedTarget;
+      } catch {
+        done();
+      }
+    });
+  }
+
+  if (signal.aborted) {
+    return { ok: false, aborted: true, currentTime: audioEl.currentTime || 0 };
+  }
+
+  return { ok: true, aborted: false, currentTime: audioEl.currentTime || clampedTarget };
+}
+
+/**
  * Picks the best supported MediaRecorder MIME type in the current browser.
  */
 export function pickRecorderMimeType(): { mimeType: string; ext: string } {
