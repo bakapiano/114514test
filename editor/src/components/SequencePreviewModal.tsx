@@ -20,13 +20,16 @@ import {
   selectHighlightWindow,
 } from "@shared-highlight";
 import {
-  buildPlaybackOrder,
+  buildUnifiedTimeline,
   type B50Data,
   type B50Entry,
   type SlideCardConfig,
 } from "@shared-types";
+import { getSlidePreviewTitle } from "../importers";
 import {
+  computeActiveButtonLeds,
   getSkinStageMetrics,
+  renderCabinetButtonLeds,
   renderClipBackdrop,
   renderClipForeground,
   renderSlideFrame,
@@ -158,68 +161,37 @@ export function SequencePreviewModal({
   musicOffsetMsRef.current = musicOffsetMs;
 
   const items = useMemo<SequenceItem[]>(() => {
-    const list: SequenceItem[] = [];
-    const opSlides = data.opSlides ?? [];
-    if (opSlides.length > 0) {
-      opSlides.forEach((slide, i) => {
-        list.push({
-          id: `op_${i}`,
+    const unified = buildUnifiedTimeline(data);
+    return unified.map((u) => {
+      if (u.kind === "slide") {
+        const title = getSlidePreviewTitle(u.slide);
+        return {
+          id: `slide_${u.slideId}`,
           kind: "op-slide",
-          label: `OP #${i + 1} ${slide.title || "片头"}`,
-          subLabel: "片头幻灯片",
-          slide,
+          label: `文字页 ${title}`,
+          subLabel: "文字幻灯片",
+          slide: u.slide,
           slideKind: "op",
-          fullDurationSec: Math.max(2, slide.durationSec || 5),
-          quickDurationSec: 2.5,
-        });
-      });
-    } else {
-      list.push({
-        id: "op_default",
-        kind: "op-default",
-        label: `OP ${data.user.displayName} B50 总览`,
-        subLabel: "开场 50 曲绘墙",
-        slide: null,
-        slideKind: "op",
-        fullDurationSec: Math.max(2, data.settings.introDurationSec || 5),
-        quickDurationSec: 2.5,
-      });
-    }
-
-    const playback = buildPlaybackOrder(data);
-    for (const p of playback) {
+          fullDurationSec: Math.max(1, u.slide.durationSec || 5),
+          quickDurationSec: Math.min(2.5, Math.max(1, u.slide.durationSec || 5)),
+        };
+      }
       const dur =
-        p.entry.clipDurationSec && p.entry.clipDurationSec > 1
-          ? p.entry.clipDurationSec
+        u.entry.clipDurationSec && u.entry.clipDurationSec > 1
+          ? u.entry.clipDurationSec
           : data.settings.clipDurationSec || 12;
-      list.push({
-        id: `song_${p.orderIndex}_${p.entry.musicId}_${p.entry.chartIndex}`,
+      return {
+        id: `song_${u.clipIndex}_${u.entry.musicId}_${u.entry.chartIndex}`,
         kind: "song",
-        label: `${p.entry.section.toUpperCase()} #${p.entry.rank} ${p.entry.title}`,
-        subLabel: `${p.entry.score} / Rating ${p.entry.rating}`,
-        entry: p.entry,
-        orderIndex: p.orderIndex,
-        totalSongs: playback.length,
+        label: `${u.entry.section.toUpperCase()} #${u.entry.rank} ${u.entry.title}`,
+        subLabel: `${u.entry.score} / Rating ${u.entry.rating}`,
+        entry: u.entry,
+        orderIndex: u.clipIndex,
+        totalSongs: u.totalSongs,
         fullDurationSec: dur,
         quickDurationSec: Math.min(4, dur),
-      });
-    }
-
-    const edSlides = data.edSlides ?? [];
-    edSlides.forEach((slide, i) => {
-      list.push({
-        id: `ed_${i}`,
-        kind: "ed-slide",
-        label: `ED #${i + 1} ${slide.title || "片尾"}`,
-        subLabel: "片尾幻灯片",
-        slide,
-        slideKind: "ed",
-        fullDurationSec: Math.max(2, slide.durationSec || 5),
-        quickDurationSec: 2.5,
-      });
+      };
     });
-
-    return list;
   }, [data]);
 
   const itemDurations = useMemo(
@@ -468,6 +440,13 @@ export function SequencePreviewModal({
           mainCtx.clip();
           mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY, m.chartSize, m.chartSize);
           mainCtx.restore();
+
+          renderCabinetButtonLeds(
+            mainCtx,
+            m,
+            skinManifest,
+            computeActiveButtonLeds(bundle.chart, chartMs, data.settings.mirrorMode),
+          );
         }
 
         const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, durSec)));
@@ -499,7 +478,7 @@ export function SequencePreviewModal({
         }
       }
     },
-    [data.settings.audioFadeSec, data.theme, skinManifest, skinAssets],
+    [data.settings.audioFadeSec, data.settings.mirrorMode, data.theme, skinManifest, skinAssets],
   );
 
   const drawBackdropRef = useRef(drawBackdropAndConfigureRenderer);
@@ -910,6 +889,7 @@ export function SequencePreviewModal({
             <Button
               variant="default"
               size="sm"
+              className="min-w-[74px] justify-center"
               onClick={() => {
                 if (!isPlaying && safeIndex === items.length - 1 && itemOffsetSec >= currentDurSec - 0.05) {
                   jumpToIndex(0, true);
@@ -1002,7 +982,7 @@ export function SequencePreviewModal({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
           <span className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <i className="inline-block h-2 w-2 rounded-[2px] bg-amber-400" /> OP
+              <i className="inline-block h-2 w-2 rounded-[2px] bg-amber-400" /> 文字页
             </span>
             <span className="inline-flex items-center gap-1">
               <i className="inline-block h-2 w-2 rounded-[2px] bg-pink-400" /> OLD B35
@@ -1010,12 +990,6 @@ export function SequencePreviewModal({
             <span className="inline-flex items-center gap-1">
               <i className="inline-block h-2 w-2 rounded-[2px] bg-sky-400" /> NEW B15
             </span>
-            <span className="inline-flex items-center gap-1">
-              <i className="inline-block h-2 w-2 rounded-[2px] bg-violet-400" /> ED
-            </span>
-          </span>
-          <span className="hidden sm:inline">
-            Web Audio 硬件时钟同步 / 点击任意分段秒跳 / Space 暂停播放 / ← → 切歌
           </span>
         </div>
       </div>

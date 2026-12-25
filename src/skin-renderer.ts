@@ -1,13 +1,17 @@
 import {
   DEFAULT_THEME,
+  normalizeSlideBlocks,
   type B50Data,
   type B50Entry,
   type B50ThemeConfig,
   type B50User,
+  type MirrorModeOption,
   type SlideCardConfig,
+  type SlideTextBlock,
   type ThemePresetId,
 } from "./types";
 import type {
+  LoadedSkin,
   SkinCanvasContext,
   SkinDrawableImage,
   SkinLoadedAssets,
@@ -164,12 +168,12 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
       gradientStops: ["#9ad6ff", "#c6f6eb", "#ffffff"],
     },
     chartStage: {
-      x: 175,
-      y: 355,
-      size: 540,
+      x: 136,
+      y: 208,
+      size: 664,
       clipCircle: true,
-      backdropColor: "rgba(8, 12, 22, 0.96)",
-      ringColor: "rgba(118, 118, 118, 0.65)",
+      backdropColor: "#07090f",
+      ringColor: "rgba(255, 255, 255, 0.16)",
       ringWidth: 2,
     },
     maigenCard: {
@@ -222,7 +226,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
         color: "#ffffff",
         strokeColor: "#000000",
         strokeWidth: 4,
-        visible: true,
+        visible: false,
       },
       progressBar: {
         visible: true,
@@ -235,73 +239,52 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
   "scorehub-card": {
     schemaVersion: 1,
     id: "scorehub-card",
-    name: "Score Hub B50 卡片",
+    name: "maimai score hub 网站风格",
     author: "maimai Score Hub",
-    version: "1.0.0",
+    version: "2.3.0",
     description:
-      "1:1 replica of maimai Score Hub's iconic Best 50 export card, player nameplate (姓名框), DX Rating tiers, and pastel aurora backdrop.",
+      "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring, airy pastel diagonal backdrop, and subtle brand watermark.",
     layoutPreset: "scorehub",
     baseWidth: 1920,
     baseHeight: 1080,
     colors: {
-      title: "#1e1b4b",
-      subText: "#334155",
-      mutedText: "#64748b",
-      rating: "#7c81ff",
-      b15Accent: "#6366f1",
-      b35Accent: "#ec4899",
-      cardBg: "rgba(255, 255, 255, 0.90)",
-      cardBorder: "rgba(124, 129, 255, 0.36)",
-      commentBg: "rgba(255, 255, 255, 0.88)",
-      stageRing: "rgba(255, 255, 255, 0.92)",
+      title: "#f1f5f9",
+      subText: "#e5e7eb",
+      mutedText: "#9ca3af",
+      rating: "#f1f5f9",
+      b15Accent: "#5eead4",
+      b35Accent: "#38bdf8",
+      cardBg: "rgba(28, 30, 36, 0.88)",
+      cardBorder: "rgba(255, 255, 255, 0.10)",
+      commentBg: "rgba(28, 30, 36, 0.86)",
+      stageRing: "rgba(255, 255, 255, 0.16)",
       difficulties: {
-        "0": "#6fe163",
-        "1": "#f8df3a",
-        "2": "#fc4255",
-        "3": "#9a15ff",
-        "4": "#dc9fff",
+        "0": "#22c55e",
+        "1": "#eab308",
+        "2": "#ef4444",
+        "3": "#9941ff",
+        "4": "#b56bff",
       },
     },
     background: {
-      mode: "image",
-      image: "assets/bg_scorehub.jpg",
+      mode: "gradient",
       blurPx: 0,
       brightness: 1.0,
       saturate: 1.0,
       vignetteEnabled: false,
-      gradientStops: ["#7c81ff", "#c1f7e1", "#ffffff"],
+      gradientStops: ["#9ad8fb", "#c6f4ec", "#fadce9"],
     },
     chartStage: {
-      x: 924,
-      y: 68,
-      size: 944,
+      x: 136,
+      y: 208,
+      size: 664,
       clipCircle: true,
-      backdropColor: "rgba(12, 16, 30, 0.92)",
-      ringColor: "rgba(255, 255, 255, 0.92)",
-      ringWidth: 6,
+      backdropColor: "#07090f",
+      ringColor: "rgba(255, 255, 255, 0.16)",
+      ringWidth: 2,
     },
     scorehub: {
-      plateX: 48,
-      plateY: 38,
-      plateScale: 1.03,
-      cardX: 48,
-      cardY: 244,
-      cardScale: 3.12,
-      plateImage: "assets/plate.png",
-      avatarPlaceholderImage: "assets/avatar_placeholder.png",
-      nameBgImage: "assets/name_bg.png",
-      shougouImage: "assets/shougou.png",
-      classRankImage: "assets/class_rank.png",
-      designBarImage: "assets/design_bar.png",
-      cardBgByDifficulty: {
-        "0": "assets/cards/0.png",
-        "1": "assets/cards/1.png",
-        "2": "assets/cards/2.png",
-        "3": "assets/cards/3.png",
-        "4": "assets/cards/4.png",
-      },
-      ratingBarDir: "assets/rating_bars",
-      ratingDigitDir: "assets/rating_digits",
+      brandLogoImage: "assets/brand_logo.png",
       dxStarDir: "assets/dx_stars",
     },
     slots: {
@@ -309,29 +292,25 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
       rankBadge: { imageDir: "assets/badges/", visible: true },
       statusBadges: { imageDir: "assets/badges/", visible: true },
       commentBox: {
-        x: 48,
-        y: 608,
-        width: 824,
-        height: 348,
-        fontSize: 25,
-        radius: 22,
-        color: "#1e293b",
-        bgColor: "rgba(255, 255, 255, 0.90)",
-        borderColor: "rgba(124, 129, 255, 0.36)",
+        x: 955,
+        y: 674,
+        width: 875,
+        height: 310,
+        fontSize: 32,
+        radius: 28,
+        color: "#e5e7eb",
+        bgColor: "rgba(28, 30, 36, 0.86)",
+        borderColor: "rgba(255, 255, 255, 0.10)",
         visible: true,
       },
       footer: {
-        x: 48,
-        y: 976,
-        maxWidth: 824,
-        fontSize: 22,
         visible: true,
       },
       progressBar: {
         visible: true,
         height: 6,
-        color: "#7c81ff",
-        bgColor: "rgba(124, 129, 255, 0.22)",
+        color: "#38bdf8",
+        bgColor: "rgba(15, 23, 42, 0.14)",
       },
     },
   },
@@ -378,12 +357,12 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
       gradientStops: ["#ff79c6", "#ffaede", "#ffd7ef"],
     },
     chartStage: {
-      x: 175,
-      y: 355,
-      size: 540,
+      x: 136,
+      y: 208,
+      size: 664,
       clipCircle: true,
-      backdropColor: "rgba(8, 12, 22, 0.96)",
-      ringColor: "rgba(118, 118, 118, 0.65)",
+      backdropColor: "#07090f",
+      ringColor: "rgba(255, 255, 255, 0.16)",
       ringWidth: 2,
     },
     maigenCard: {
@@ -436,7 +415,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
         color: "#ffffff",
         strokeColor: "#000000",
         strokeWidth: 4,
-        visible: true,
+        visible: false,
       },
       progressBar: {
         visible: true,
@@ -1314,7 +1293,208 @@ function drawScoreHubFooterBar(
 }
 
 /**
- * Renders the 1:1 maimai Score Hub B50 Card + Profile Nameplate + Comment Box + Credit Bar.
+ * Paints B5 ("浅色冰晶几何") from `scorehub-bg-mocks.html`:
+ * crisp architectural sky-white diagonal wash + 4 pastel glassmorphic color orbs +
+ * precision 60px architectural micro-grid + translucent icy glass diagonal ribbons +
+ * concentric instrument dial rings around the CAD bezel + rotated crystal prism diamonds.
+ * Shared by clip frames and text slides (`renderSlideFrame`) on `scorehub-card`.
+ */
+function drawScoreHubSchemeABackground(
+  ctx: SkinCanvasContext,
+  baseW: number,
+  baseH: number,
+): void {
+  ctx.save();
+
+  // 1. Crisp bright Score Hub architectural sky-white base
+  const base = ctx.createLinearGradient(0, 0, baseW, baseH);
+  base.addColorStop(0.0, "#e6f2ff");
+  base.addColorStop(0.45, "#eef6fb");
+  base.addColorStop(0.8, "#f3edff");
+  base.addColorStop(1.0, "#fceaf4");
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, baseW, baseH);
+
+  // 2. Saturated soft glassmorphic color washes
+  const blobs: ReadonlyArray<{ x: number; y: number; r: number; c: string }> = [
+    { x: 420, y: 220, r: 620, c: "rgba(56, 189, 248, 0.34)" },
+    { x: 1680, y: 180, r: 580, c: "rgba(129, 140, 248, 0.28)" },
+    { x: 1640, y: 920, r: 620, c: "rgba(244, 114, 182, 0.30)" },
+    { x: 320, y: 960, r: 520, c: "rgba(45, 212, 191, 0.26)" },
+  ];
+  for (const b of blobs) {
+    const g = ctx.createRadialGradient(b.x, b.y, 10, b.x, b.y, b.r);
+    g.addColorStop(0, b.c);
+    g.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, baseW, baseH);
+  }
+
+  // 3. Precision 60px architectural micro-grid
+  ctx.save();
+  ctx.strokeStyle = "rgba(30, 64, 175, 0.055)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0; x <= baseW; x += 60) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, baseH);
+  }
+  for (let y = 0; y <= baseH; y += 60) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(baseW, y);
+  }
+  ctx.stroke();
+
+  // 4. Bold frosted icy glass diagonal ribbons
+  ctx.fillStyle = "rgba(255, 255, 255, 0.44)";
+  ctx.beginPath();
+  ctx.moveTo(760, 0);
+  ctx.lineTo(940, 0);
+  ctx.lineTo(660, baseH);
+  ctx.lineTo(480, baseH);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.30)";
+  ctx.beginPath();
+  ctx.moveTo(1480, 0);
+  ctx.lineTo(1580, 0);
+  ctx.lineTo(1300, baseH);
+  ctx.lineTo(1200, baseH);
+  ctx.closePath();
+  ctx.fill();
+
+  // 5. Concentric instrument dial rings around CAD bezel center (468, 540)
+  const cx = 468;
+  const cy = 540;
+  ctx.strokeStyle = "rgba(51, 154, 240, 0.22)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 488, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Dashed outer instrument ring (r=540, ~[12, 16] dash period via isomorphic multi-arc segments)
+  const dashSegments = 121;
+  const dashStep = (Math.PI * 2) / dashSegments;
+  ctx.strokeStyle = "rgba(99, 102, 241, 0.22)";
+  ctx.lineWidth = 2;
+  ctx.lineCap = "butt";
+  for (let i = 0; i < dashSegments; i++) {
+    const a0 = i * dashStep;
+    const a1 = a0 + dashStep * 0.43;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 540, a0, a1);
+    ctx.stroke();
+  }
+
+  // 6. Translucent rotated geometric crystal prism accents (45° diamond polygons, zero ctx.rotate)
+  const prisms: ReadonlyArray<readonly [number, number, number, string]> = [
+    [930, 94, 28, "rgba(56, 189, 248, 0.30)"],
+    [1830, 120, 34, "rgba(168, 85, 247, 0.24)"],
+    [905, 972, 24, "rgba(244, 114, 182, 0.30)"],
+    [72, 92, 26, "rgba(45, 212, 191, 0.32)"],
+  ];
+  for (const [px, py, size, col] of prisms) {
+    const d = size * Math.SQRT1_2;
+    ctx.beginPath();
+    ctx.moveTo(px, py - d);
+    ctx.lineTo(px + d, py);
+    ctx.lineTo(px, py + d);
+    ctx.lineTo(px - d, py);
+    ctx.closePath();
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawD1Pill(
+  ctx: SkinCanvasContext,
+  x: number,
+  y: number,
+  text: string,
+  opts: {
+    bg?: string;
+    border?: string;
+    color: string;
+    h?: number;
+    r?: number;
+    px?: number;
+    fontSize?: number;
+    weight?: number;
+    fontFamily: string;
+    maxWidth?: number;
+  },
+): number {
+  const h = opts.h ?? 38;
+  const r = opts.r ?? h / 2;
+  const px = opts.px ?? 16;
+  const fs = opts.fontSize ?? 21;
+  const weight = opts.weight ?? 700;
+
+  ctx.save();
+  ctx.font = `${weight} ${fs}px ${opts.fontFamily}`;
+  const rawW = ctx.measureText(text).width + px * 2;
+  const w = opts.maxWidth ? Math.min(opts.maxWidth, Math.ceil(rawW)) : Math.ceil(rawW);
+
+  roundRectPath(ctx, x, y, w, h, r);
+  if (opts.bg) {
+    ctx.fillStyle = opts.bg;
+    ctx.fill();
+  }
+  if (opts.border) {
+    ctx.strokeStyle = opts.border;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = opts.color;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  drawTruncatedText(ctx, text, x + px, y + h / 2 + 1, Math.max(20, w - px * 2));
+  ctx.restore();
+  return w;
+}
+
+function drawDashedCircleOutline(
+  ctx: SkinCanvasContext,
+  cx: number,
+  cy: number,
+  r: number,
+  strokeStyle: string,
+  lineWidth = 2.5,
+  segments = 16,
+): void {
+  ctx.save();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = "round";
+  const step = (Math.PI * 2) / segments;
+  for (let i = 0; i < segments; i++) {
+    const a0 = i * step;
+    const a1 = a0 + step * 0.48;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, a0, a1);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Renders D1 ("亮白毛玻璃 Detail") for `scorehub-card` (`maimai score hub 网站风格`):
+ * - Airy pastel diagonal glow backdrop (shared with `renderSlideFrame`)
+ * - Left CAD 1:1 (`1 : 1.365`, 19.5° buttons) A1 metallic 8-button arcade ring + warm yellow LEDs
+ * - Upper frosted-white main-site `ScoreDetailSummary` card (unclipped jacket + 3 mini-pills
+ *   `DX`/`标准`, `新曲 / B15 #..`, `# <musicId>` + bold title & artist + solid difficulty pill &
+ *   outlined level pill + rainbow rank PNG + unstroked modern `%` + `FC`/`FS` PNGs with subtle
+ *   dashed placeholder when empty + twin light-border data tiles for `DX Rating` & `DX 分数`)
+ * - Lower matching frosted-white comment card (hidden cleanly & top card centered when empty)
+ * - Subtle bottom-right `brand_logo.png` + `maimai score hub` watermark
  */
 function renderScoreHubBackdropContent(
   ctx: SkinCanvasContext,
@@ -1323,219 +1503,784 @@ function renderScoreHubBackdropContent(
   fonts: { sans: string; num: string },
   t: B50ThemeConfig,
 ): void {
-  const { entry, user, orderIndex, totalCount, coverImg, manifest, assets } = params;
-  const sh = manifest.scorehub ?? {};
+  const { entry, coverImg, manifest, assets } = params;
+  const baseW = metrics.baseWidth;
+  const baseH = metrics.baseHeight;
   const diffIdx = Math.max(0, Math.min(4, entry.chartIndex ?? 3));
   const diff = resolveDiffMeta(diffIdx, manifest);
-  const sectionLabel = entry.section === "b15" ? "NEW B15" : "OLD B35";
+  const rankInfo = getRankInfo(entry.achievement);
+  const sectionTag = entry.section === "b15" ? "B15" : "B35";
 
-  // Subtle pastel outer glow behind the right circular chart stage
-  const stage = manifest.chartStage;
-  const stageCx = stage.x + stage.size / 2;
-  const stageCy = stage.y + stage.size / 2;
+  // 1. Airy pastel backdrop
+  drawScoreHubSchemeABackground(ctx, baseW, baseH);
+
+  // 2. Left CAD 1:1 (1 : 1.365) metallic 8-button arcade ring
+  drawMaigenA1Bezel(ctx, manifest);
+
+  // 3. Right Column Geometry (x = 955..1830, w = 875) — fixed Y layout so songs never jump vertically
+  const commentSlot = manifest.slots.commentBox ?? {};
+  const trimmedComment = entry.comment?.trim() ?? "";
+  const showCommentCard = commentSlot.visible !== false;
+
+  const rx = 955;
+  const rw = 875;
+  const detailH = 540;
+  const gap = 28;
+  const commentH = 310;
+  const totalH = showCommentCard ? detailH + gap + commentH : detailH;
+  const topY = Math.round((baseH - totalH) / 2) - 8;
+
+  // Dark Mantine charcoal surfaces sitting cleanly on the airy pastel backdrop
+  const cardBg = "rgba(28, 30, 36, 0.88)";
+  const commentCardBg = "rgba(28, 30, 36, 0.86)";
+  const cardBorder = "rgba(255, 255, 255, 0.10)";
+  const tileBg = "rgba(255, 255, 255, 0.05)";
+  const tileBorder = "rgba(255, 255, 255, 0.10)";
+  const titleColor = "#f1f5f9";
+  const bodyColor = "#e5e7eb";
+  const subColor = "#9ca3af";
+  const cardR = 28;
+  const pad = 42;
+
+  // Main Detail Dark Mantine Card
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(stageCx, stageCy, stage.size * 0.504, 0, Math.PI * 2);
-  ctx.shadowColor = "rgba(99, 102, 241, 0.35)";
-  ctx.shadowBlur = 28;
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-  ctx.lineWidth = 8;
+  ctx.shadowColor = "rgba(15, 23, 42, 0.34)";
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetY = 12;
+  roundRectPath(ctx, rx, topY, rw, detailH, cardR);
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  roundRectPath(ctx, rx, topY, rw, detailH, cardR);
+  ctx.strokeStyle = cardBorder;
+  ctx.lineWidth = 2;
   ctx.stroke();
   ctx.restore();
 
-  // 1. Top-Left 1:1 Score Hub Profile Nameplate (姓名框)
-  const plateX = sh.plateX ?? 48;
-  const plateY = sh.plateY ?? 38;
-  const plateScale = sh.plateScale ?? 1.03;
-  drawScoreHubNameplate(ctx, user, assets, fonts, plateX, plateY, plateScale);
+  // 3a. Header row: Clean unclipped rounded jacket + 3-row Dark Mantine Detail metadata
+  const jSize = 204;
+  const jx = rx + pad;
+  const jy = topY + pad;
 
-  // 2. Section & Rank Bar between Nameplate (bottom ~172) and B50 Card (top 244)
-  const stripX = 48;
-  const stripY = 190;
-  const stripW = 824;
   ctx.save();
-  const drawTagPill = (px: number, text: string, bg: string, fg: string): number => {
-    ctx.font = `800 20px ${fonts.num}`;
-    const tw = ctx.measureText(text).width;
-    const pw = tw + 30;
-    const ph = 38;
-    roundRectPath(ctx, px, stripY, pw, ph, 19);
-    ctx.fillStyle = bg;
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-    ctx.stroke();
-    ctx.fillStyle = fg;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(text, px + 15, stripY + ph / 2 + 1);
-    return px + pw + 12;
-  };
-  let curX = stripX;
-  curX = drawTagPill(curX, `${sectionLabel}  #${entry.rank}`, metrics.accentColor, "#ffffff");
-  drawTagPill(
-    curX,
-    `${diff.label}  ${entry.detailLevel.toFixed(1)}`,
-    SCOREHUB_LEVEL_COLORS[diffIdx] ?? diff.bg,
-    diffIdx === 1 || diffIdx === 4 ? "#1e1b4b" : "#ffffff",
-  );
-
-  // Right-side B35+B15 & clip counter in crisp white-stroked dark indigo
-  ctx.font = `800 21px ${fonts.num}`;
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#1e1b4b";
-  drawStyledText(
-    ctx,
-    `B35 ${user.b35Sum} + B15 ${user.b15Sum}   ·   ${orderIndex} / ${totalCount}`,
-    stripX + stripW,
-    stripY + 19,
-    "rgba(255, 255, 255, 0.92)",
-    5,
-  );
+  roundRectPath(ctx, jx, jy, jSize, jSize, 20);
+  ctx.fillStyle = "#111827";
+  ctx.fill();
+  if (isDrawableReady(coverImg)) {
+    ctx.clip();
+    ctx.drawImage(coverImg, jx, jy, jSize, jSize);
+  }
   ctx.restore();
 
-  // 3. Mid-Left 1:1 Scaled Score Hub B50 Card (264x109 * 3.12 = 824x340)
-  const cardX = sh.cardX ?? 48;
-  const cardY = sh.cardY ?? 244;
-  const cardScale = sh.cardScale ?? 3.12;
-  drawScoreHubB50Card(ctx, entry, coverImg, assets, fonts, cardX, cardY, cardScale, t.showDxScore !== false);
+  ctx.save();
+  roundRectPath(ctx, jx, jy, jSize, jSize, 20);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
 
-  // 4. Bottom-Left Score Hub Frosted Comment & Song Metadata Card
-  const commentSlot = manifest.slots.commentBox ?? {};
-  if (commentSlot.visible !== false) {
-    const cX = commentSlot.x ?? 48;
-    const cY = commentSlot.y ?? 608;
-    const cW = commentSlot.width ?? 824;
-    const cH = commentSlot.height ?? 348;
-    const cR = commentSlot.radius ?? 22;
+  // Top 3 dark-mode Mantine pills (`DX`/`标准`, `新曲 / B15 #..`, `# <musicId>`)
+  const ix = jx + jSize + 30;
+  const metaMaxW = rx + rw - pad - ix;
+  const ty1 = jy + 4;
+  const isStandard = entry.type === "standard";
+  const typeText = isStandard ? "标准" : "DX";
+  const typeBg = isStandard ? "#228be6" : "#fd7e14";
+  const bucketText = `${entry.section === "b15" ? "新曲" : "旧曲"} / ${sectionTag} #${entry.rank}`;
 
+  let tx = ix;
+  tx +=
+    drawD1Pill(ctx, tx, ty1, typeText, {
+      bg: typeBg,
+      color: "#ffffff",
+      h: 38,
+      fontSize: 21,
+      px: 16,
+      fontFamily: fonts.sans,
+    }) + 12;
+  tx +=
+    drawD1Pill(ctx, tx, ty1, bucketText, {
+      bg: "rgba(20, 184, 166, 0.22)",
+      color: "#5eead4",
+      h: 38,
+      fontSize: 21,
+      px: 16,
+      fontFamily: fonts.sans,
+    }) + 12;
+  const remainPillW = rx + rw - pad - tx;
+  if (remainPillW >= 68) {
+    drawD1Pill(ctx, tx, ty1, `# ${entry.musicId}`, {
+      bg: "rgba(148, 163, 184, 0.16)",
+      color: "#cbd5e1",
+      h: 38,
+      fontSize: 21,
+      px: 16,
+      fontFamily: fonts.num,
+      maxWidth: remainPillW,
+    });
+  }
+
+  // Title + Artist
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = titleColor;
+  let titleFs = 44;
+  ctx.font = `800 ${titleFs}px ${fonts.sans}`;
+  while (titleFs > 28 && ctx.measureText(entry.title).width > metaMaxW) {
+    titleFs -= 2;
+    ctx.font = `800 ${titleFs}px ${fonts.sans}`;
+  }
+  drawTruncatedText(ctx, entry.title, ix, jy + 58, metaMaxW);
+
+  ctx.fillStyle = subColor;
+  ctx.font = `500 25px ${fonts.sans}`;
+  drawTruncatedText(ctx, entry.artist || "", ix, jy + 114, metaMaxW);
+  ctx.restore();
+
+  // Solid Difficulty pill + Dark Outlined Level pill (`14+ (14.8)`)
+  const ty3 = jy + 160;
+  const dsStr = Number.isFinite(entry.detailLevel) ? entry.detailLevel.toFixed(1) : "";
+  const levelDisplay =
+    entry.level && dsStr && entry.level !== dsStr
+      ? `${entry.level} (${dsStr})`
+      : dsStr || entry.level || "—";
+
+  const dw = drawD1Pill(ctx, ix, ty3, diff.label, {
+    bg: diff.bg,
+    color: diffIdx === 1 ? "#422006" : "#ffffff",
+    h: 40,
+    fontSize: 21,
+    px: 18,
+    fontFamily: fonts.num,
+  });
+  drawD1Pill(ctx, ix + dw + 12, ty3, levelDisplay, {
+    bg: "rgba(255, 255, 255, 0.08)",
+    border: "rgba(255, 255, 255, 0.16)",
+    color: titleColor,
+    h: 40,
+    fontSize: 22,
+    px: 18,
+    weight: 700,
+    fontFamily: fonts.num,
+    maxWidth: Math.max(90, metaMaxW - dw - 12),
+  });
+
+  // 3b. Achievement Hero Row: rainbow rank PNG + crisp light unstroked `%` + FC/FS PNGs (subtle dark circle when empty)
+  const achY = jy + jSize + 58;
+  const scoreStr = `${(entry.achievement / 10000).toFixed(4)}%`;
+  const rankImg = lookupBadgeImage(assets, rankInfo.label);
+  const rankH = 66;
+  let rankW = 142;
+
+  if (rankImg) {
+    const { w: rw0, h: rh0 } = getImageSize(rankImg);
+    rankW = rh0 > 0 ? Math.round(rankH * (rw0 / rh0)) : 142;
     ctx.save();
-    roundRectPath(ctx, cX, cY, cW, cH, cR);
-    ctx.shadowColor = "rgba(30, 27, 75, 0.14)";
-    ctx.shadowBlur = 18;
-    ctx.shadowOffsetY = 6;
-    ctx.fillStyle = commentSlot.bgColor || "rgba(255, 255, 255, 0.90)";
-    ctx.fill();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 2;
+    ctx.drawImage(rankImg, jx, Math.round(achY - rankH / 2), rankW, rankH);
     ctx.restore();
-
+  } else {
     ctx.save();
-    roundRectPath(ctx, cX, cY, cW, cH, cR);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = commentSlot.borderColor || "rgba(124, 129, 255, 0.36)";
-    ctx.stroke();
-
-    // Left difficulty color strip
-    ctx.save();
-    roundRectPath(ctx, cX, cY, cW, cH, cR);
-    ctx.clip();
-    ctx.fillStyle = SCOREHUB_LEVEL_COLORS[diffIdx] ?? "#7c81ff";
-    ctx.fillRect(cX, cY, 8, cH);
-    ctx.restore();
-
-    // Compact metadata header strip inside card
-    const padL = cX + 28;
-    const innerW = cW - 52;
-    const metaY = cY + 20;
-    const drawMetaChip = (mx: number, label: string, val: string, maxW: number) => {
-      ctx.font = `700 13px ${fonts.num}`;
-      ctx.fillStyle = "#6366f1";
-      ctx.textBaseline = "top";
-      ctx.textAlign = "left";
-      ctx.fillText(label, mx, metaY);
-      ctx.font = `700 20px ${fonts.sans}`;
-      ctx.fillStyle = "#1e1b4b";
-      drawTruncatedText(ctx, val || "—", mx, metaY + 18, maxW);
-    };
-
-    const showCharter = t.showCharter !== false;
-    if (showCharter) {
-      drawMetaChip(padL, "ARTIST", entry.artist, 250);
-      drawMetaChip(padL + 266, "VERSION", entry.version, 210);
-      drawMetaChip(padL + 492, "BPM", String(entry.bpm), 92);
-      drawMetaChip(padL + 596, "NOTES DESIGNER", entry.charter, innerW - 596);
-    } else {
-      drawMetaChip(padL, "ARTIST", entry.artist, 340);
-      drawMetaChip(padL + 360, "VERSION", entry.version, 260);
-      drawMetaChip(padL + 640, "BPM", String(entry.bpm), innerW - 640);
-    }
-
-    // Subtle divider line
-    const divY = cY + 76;
-    ctx.fillStyle = "rgba(124, 129, 255, 0.22)";
-    ctx.fillRect(padL, divY, innerW, 2);
-
-    const hasComment = Boolean(entry.comment && entry.comment.trim());
-    const defaultFs = commentSlot.fontSize ?? 25;
-    const commentFs =
-      t.commentFontSize && t.commentFontSize !== DEFAULT_THEME.commentFontSize
-        ? Math.max(18, Math.min(34, t.commentFontSize))
-        : defaultFs;
-
-    if (hasComment && entry.comment) {
-      // Indigo vertical quote accent bar
-      roundRectPath(ctx, padL, divY + 20, 5, cH - 116, 3);
-      ctx.fillStyle = "#7c81ff";
-      ctx.fill();
-
-      ctx.font = `600 ${commentFs}px ${fonts.sans}`;
-      ctx.fillStyle = commentSlot.color || "#1e293b";
-      ctx.textBaseline = "top";
-      ctx.textAlign = "left";
-      const lineH = Math.round(commentFs + 11);
-      const maxLines = Math.max(1, Math.floor((cH - 116) / lineH));
-      const lines = wrapTextLines(ctx, entry.comment.trim(), innerW - 26, maxLines);
-      lines.forEach((line, i) => {
-        ctx.fillText(line, padL + 20, divY + 20 + i * lineH);
-      });
-    } else {
-      // Clean Score Hub stat summary when comment is empty
-      const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
-      const dxPct =
-        entry.dxScore != null && entry.dxScoreMax && entry.dxScoreMax > 0
-          ? `${((entry.dxScore / entry.dxScoreMax) * 100).toFixed(2)}%`
-          : "—";
-      const summaryRows = [
-        { k: "曲目", v: entry.title },
-        { k: "评级 / 单曲 Rating", v: `${getRankInfo(entry.achievement).label}  ·  ${entry.rating}  (${entry.detailLevel.toFixed(1)})` },
-        {
-          k: "DX 分数",
-          v:
-            entry.dxScore != null && entry.dxScoreMax != null
-              ? `${entry.dxScore} / ${entry.dxScoreMax} (${dxPct})  ${"★".repeat(stars)}${"☆".repeat(5 - stars)}`
-              : "—",
-        },
-        { k: "谱面编号", v: `#${entry.musicId}  ·  ${entry.type === "dx" ? "DX 谱面" : "标准谱面"}` },
-      ];
-      summaryRows.forEach((row, i) => {
-        const ry = divY + 22 + i * 60;
-        ctx.font = `700 15px ${fonts.sans}`;
-        ctx.fillStyle = "#64748b";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "top";
-        ctx.fillText(row.k, padL, ry);
-        ctx.font = `700 22px ${fonts.sans}`;
-        ctx.fillStyle = "#1e1b4b";
-        drawTruncatedText(ctx, row.v, padL, ry + 20, innerW);
-      });
-    }
-
+    ctx.font = `900 54px ${fonts.num}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = rankInfo.color;
+    drawStyledText(ctx, rankInfo.label, jx + 4, achY, "#0f172a", 4);
+    rankW = Math.ceil(ctx.measureText(rankInfo.label).width) + 8;
     ctx.restore();
   }
 
-  // 5. Official Score Hub `design.png` Credit Bar at bottom-left
+  const scoreX = jx + rankW + 26;
+  const maxHeroRight = rx + rw - pad;
+  const iconsReserveW = 28 + 56 + 12 + 56; // gap + FC + gap + FS
+  const maxScoreW = Math.max(200, maxHeroRight - scoreX - iconsReserveW);
+
+  ctx.save();
+  let scoreFs = 66;
+  ctx.font = `600 ${scoreFs}px ${fonts.num}`;
+  while (scoreFs > 46 && ctx.measureText(scoreStr).width > maxScoreW) {
+    scoreFs -= 2;
+    ctx.font = `600 ${scoreFs}px ${fonts.num}`;
+  }
+  ctx.fillStyle = titleColor;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(scoreStr, scoreX, achY + 2);
+  const scoreW = ctx.measureText(scoreStr).width;
+  ctx.restore();
+
+  const fcBadge = formatFcBadge(entry.fc);
+  const fsBadge = formatFsBadge(entry.fs);
+  const drawHeroStatusSlot = (slotCx: number, badge: { text: string; bg: string } | null) => {
+    const sz = 56;
+    if (!badge) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(slotCx, achY, 27, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    const img = lookupBadgeImage(assets, badge.text);
+    if (img) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 2;
+      ctx.drawImage(img, Math.round(slotCx - sz / 2), Math.round(achY - sz / 2), sz, sz);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(slotCx, achY, 27, 0, Math.PI * 2);
+      ctx.fillStyle = badge.bg;
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#dcfce7";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `900 20px ${fonts.num}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badge.text, slotCx, achY + 1);
+      ctx.restore();
+    }
+  };
+  const iconStartCx = scoreX + scoreW + 56;
+  drawHeroStatusSlot(iconStartCx, fcBadge);
+  drawHeroStatusSlot(iconStartCx + 68, fsBadge);
+
+  // 3c. Twin Dark Tiles (`DX Rating` and `DX 分数` with `dx_stars` PNG top-right)
+  const tileY = achY + 62;
+  const tileH = 132;
+  const tileGap = 20;
+  const tileW = (rw - pad * 2 - tileGap) / 2;
+
+  // Left Tile: DX Rating
+  ctx.save();
+  roundRectPath(ctx, jx, tileY, tileW, tileH, 14);
+  ctx.fillStyle = tileBg;
+  ctx.fill();
+  ctx.strokeStyle = tileBorder;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = subColor;
+  ctx.font = `600 22px ${fonts.sans}`;
+  ctx.fillText("DX Rating", jx + 26, tileY + 22);
+
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 46px ${fonts.num}`;
+  ctx.fillText(String(entry.rating), jx + 26, tileY + 60);
+  ctx.restore();
+
+  // Right Tile: DX 分数 + dx_stars PNG top-right + white value / muted max
+  const tile2X = jx + tileW + tileGap;
+  const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
+  const dxPrimary = entry.dxScore != null ? entry.dxScore.toLocaleString("en-US") : "—";
+  const dxSuffix =
+    entry.dxScore != null && entry.dxScoreMax != null
+      ? ` / ${entry.dxScoreMax.toLocaleString("en-US")}`
+      : "";
+
+  ctx.save();
+  roundRectPath(ctx, tile2X, tileY, tileW, tileH, 14);
+  ctx.fillStyle = tileBg;
+  ctx.fill();
+  ctx.strokeStyle = tileBorder;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = subColor;
+  ctx.font = `600 22px ${fonts.sans}`;
+  ctx.fillText("DX 分数", tile2X + 26, tileY + 22);
+
+  // Authentic dx_stars PNG placed cleanly top-right of the DX 分数 tile
+  const starImg = stars >= 1 ? assets?.dxStars?.[String(stars)] : null;
+  if (stars >= 1) {
+    if (isDrawableReady(starImg)) {
+      const { w: sw0, h: sh0 } = getImageSize(starImg);
+      const drawH = 34;
+      const drawW = sh0 > 0 ? Math.round(drawH * (sw0 / sh0)) : 57;
+      ctx.drawImage(starImg, tile2X + tileW - 22 - drawW, tileY + 18, drawW, drawH);
+    } else {
+      const sx = tile2X + tileW - 58;
+      const sy = tileY + 34;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 4;
+        const rad = i % 2 === 0 ? 13 : 4.5;
+        const px = sx + Math.cos(a) * rad;
+        const py = sy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = stars >= 5 ? "#eab308" : stars >= 3 ? "#f97316" : "#22c55e";
+      ctx.fill();
+      ctx.fillStyle = stars >= 5 ? "#facc15" : stars >= 3 ? "#fb923c" : "#4ade80";
+      ctx.font = `800 22px ${fonts.num}`;
+      ctx.fillText(String(stars), sx + 18, tileY + 22);
+    }
+  }
+
+  // Big bold white DX score + muted `/ max` denominator
+  const maxDxW = tileW - 52;
+  let dxPrimaryFs = 42;
+  let dxSuffixFs = 28;
+  const measureDxPair = () => {
+    ctx.font = `700 ${dxPrimaryFs}px ${fonts.num}`;
+    const w1 = ctx.measureText(dxPrimary).width;
+    ctx.font = `600 ${dxSuffixFs}px ${fonts.num}`;
+    const w2 = dxSuffix ? ctx.measureText(dxSuffix).width : 0;
+    return { w1, w2 };
+  };
+  let pairW = measureDxPair();
+  while (dxPrimaryFs > 28 && pairW.w1 + pairW.w2 > maxDxW) {
+    dxPrimaryFs -= 2;
+    dxSuffixFs = Math.max(20, Math.round(dxPrimaryFs * 0.68));
+    pairW = measureDxPair();
+  }
+  ctx.textBaseline = "alphabetic";
+  const dxBaseY = tileY + 104;
+  ctx.font = `700 ${dxPrimaryFs}px ${fonts.num}`;
+  ctx.fillStyle = titleColor;
+  ctx.fillText(dxPrimary, tile2X + 26, dxBaseY);
+  if (dxSuffix) {
+    ctx.font = `600 ${dxSuffixFs}px ${fonts.num}`;
+    ctx.fillStyle = subColor;
+    ctx.fillText(dxSuffix, tile2X + 26 + pairW.w1, dxBaseY);
+  }
+  ctx.restore();
+
+  // 4. Lower Matching Dark Charcoal Comment Card (ALWAYS shown at fixed Y; body left empty when no comment)
+  if (showCommentCard) {
+    const cy = topY + detailH + gap;
+    ctx.save();
+    ctx.shadowColor = "rgba(15, 23, 42, 0.30)";
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 10;
+    roundRectPath(ctx, rx, cy, rw, commentH, cardR);
+    ctx.fillStyle = commentSlot.bgColor || commentCardBg;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRectPath(ctx, rx, cy, rw, commentH, cardR);
+    ctx.strokeStyle = commentSlot.borderColor || cardBorder;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Header: `心得 & 感受` + thin hairline divider
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = titleColor;
+    ctx.font = `700 28px ${fonts.sans}`;
+    ctx.fillText("心得 & 感受", rx + pad, cy + 28);
+
+    ctx.beginPath();
+    ctx.moveTo(rx + pad, cy + 74);
+    ctx.lineTo(rx + rw - pad, cy + 74);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    if (trimmedComment.length > 0) {
+      const defaultFs = commentSlot.fontSize ?? 32;
+      const commentFs =
+        t.commentFontSize && t.commentFontSize !== DEFAULT_THEME.commentFontSize
+          ? Math.max(12, Math.min(96, t.commentFontSize))
+          : defaultFs;
+      const lineH = Math.round(commentFs * 1.35);
+      const bodyTop = cy + 94;
+      const padBottom = 26;
+      const maxLines = Math.max(1, Math.floor((cy + commentH - padBottom - bodyTop) / lineH));
+
+      ctx.fillStyle = commentSlot.color || bodyColor;
+      ctx.font = `500 ${commentFs}px ${fonts.sans}`;
+      const lines = wrapTextLines(ctx, trimmedComment, rw - pad * 2, maxLines);
+      lines.forEach((line, i) => {
+        ctx.fillText(line, rx + pad, bodyTop + i * lineH);
+      });
+    }
+    ctx.restore();
+  }
+
+  // 5. Subtle bottom-right watermark (`brand_logo.png` + `maimai score hub`)
   const footerSlot = manifest.slots.footer ?? {};
   if (footerSlot.visible !== false) {
-    const fX = footerSlot.x ?? 48;
-    const fY = footerSlot.y ?? 976;
-    const fW = footerSlot.maxWidth ?? 824;
-    drawScoreHubFooterBar(ctx, assets, fonts, fX, fY, fW, 74, "Generated by MaiScoreHub");
+    const logoSize = 30;
+    const wmY = baseH - 46;
+    const wx = baseW - 298;
+    ctx.save();
+    if (isDrawableReady(assets?.brandLogoImage)) {
+      ctx.save();
+      roundRectPath(ctx, wx, wmY - logoSize / 2, logoSize, logoSize, 7);
+      ctx.clip();
+      ctx.drawImage(assets.brandLogoImage, wx, wmY - logoSize / 2, logoSize, logoSize);
+      ctx.restore();
+    }
+    ctx.fillStyle = "rgba(30, 41, 59, 0.72)";
+    ctx.font = `600 24px ${fonts.sans}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      "maimai score hub",
+      wx + (isDrawableReady(assets?.brandLogoImage) ? logoSize + 10 : 0),
+      wmY + 1,
+    );
+    ctx.restore();
   }
 }
 
+const BEZEL_3D1_POCKET_DEPTH = 0.4; // Exact user-selected 40% pocket depth
+
+function lerpRgbCss(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  t: number,
+): string {
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+function traceCabinetArcTrap(
+  ctx: SkinCanvasContext,
+  cx: number,
+  cy: number,
+  rIn: number,
+  rOut: number,
+  ang: number,
+  halfIn: number,
+  halfOut: number,
+  dx = 0,
+  dy = 0,
+): void {
+  const ox = cx + dx;
+  const oy = cy + dy;
+  ctx.beginPath();
+  ctx.arc(ox, oy, rOut, ang - halfOut, ang + halfOut);
+  ctx.arc(ox, oy, rIn, ang + halfIn, ang - halfIn, true);
+  ctx.closePath();
+}
+
 /**
- * Renders the authentic `Nick-bit233/mai-gen-videob50` content frame, AchievementBase sprite card,
- * stroked B15/B35 header, stroked "心得&感受" comment box, and footer in 1920x1080 base coords.
+ * Renders one CAD 1:1 sculpted 3D1 thick milky-acrylic arcade button (`40%` pocket depth)
+ * with recessed pocket well, directional contact shadow, extruded 3D side skirt,
+ * chamfered top face with satin specular highlight, and optional subsurface warm yellow LED + press depression.
+ */
+function draw3D1CabinetButton(
+  ctx: SkinCanvasContext,
+  cx: number,
+  cy: number,
+  screenR: number,
+  ringOuterR: number,
+  lane: number,
+  power: number,
+  press: number,
+): void {
+  const s = screenR / 106; // ~3.13 at 1080p (screenR = 332)
+  const t = BEZEL_3D1_POCKET_DEPTH;
+  const ang = ((-67.5 + lane * 45) * Math.PI) / 180;
+
+  const btnInnerR = screenR * 1.058;
+  const btnOuterR = ringOuterR - 3.2 * s;
+  const halfPocket = (9.8 * Math.PI) / 180; // 19.6° pocket / 25.4° bridge
+  const halfBaseIn = (8.55 * Math.PI) / 180;
+  const halfBaseOut = (9.05 * Math.PI) / 180;
+  const halfTopIn = (7.45 * Math.PI) / 180;
+  const halfTopOut = (7.95 * Math.PI) / 180;
+
+  // Global top-left studio lighting (~11 o'clock); pressing collapses elevation toward 0
+  const elev = (1 - press * 0.72) * 3.4 * s;
+  const lx = 0.38;
+  const ly = 0.92;
+  const capDx = -lx * elev * 0.45;
+  const capDy = -ly * elev * 0.65;
+  const shDx = lx * elev * 1.15;
+  const shDy = ly * elev * 1.35;
+
+  const midR = (btnInnerR + btnOuterR) * 0.5;
+  const bx = cx + Math.cos(ang) * midR;
+  const by = cy + Math.sin(ang) * midR;
+
+  ctx.save();
+
+  // 1. Recessed machined silver pocket well (40% pocket depth)
+  traceCabinetArcTrap(
+    ctx,
+    cx,
+    cy,
+    btnInnerR - (1.7 + 0.7 * t) * s,
+    btnOuterR + (1.3 + 0.7 * t) * s,
+    ang,
+    halfPocket * (0.92 + 0.03 * t),
+    halfPocket * (0.96 + 0.02 * t),
+  );
+  const wellG = ctx.createLinearGradient(bx, by - 26 * s, bx, by + 26 * s);
+  wellG.addColorStop(0.0, lerpRgbCss([166, 176, 190], [43, 51, 66], t));
+  wellG.addColorStop(0.52, lerpRgbCss([196, 204, 216], [76, 87, 106], t));
+  wellG.addColorStop(1.0, lerpRgbCss([236, 240, 246], [202, 210, 222], t));
+  ctx.fillStyle = wellG;
+  ctx.fill();
+
+  // Warm yellow bounce light illuminating the metal pocket walls when LED is lit
+  if (power > 0.02) {
+    ctx.save();
+    ctx.clip();
+    const wallGlow = ctx.createRadialGradient(bx, by, 2 * s, bx, by, (btnOuterR - btnInnerR) * 0.95);
+    wallGlow.addColorStop(0.0, `rgba(253, 224, 71, ${(0.85 * power).toFixed(3)})`);
+    wallGlow.addColorStop(0.7, `rgba(245, 158, 11, ${(0.42 * power).toFixed(3)})`);
+    wallGlow.addColorStop(1.0, "rgba(245, 158, 11, 0)");
+    ctx.fillStyle = wallGlow;
+    ctx.fillRect(bx - 90 * s, by - 90 * s, 180 * s, 180 * s);
+    ctx.restore();
+  }
+
+  // 2. Contact shadow inside pocket (scales with 40% depth & press state)
+  ctx.save();
+  traceCabinetArcTrap(
+    ctx,
+    cx,
+    cy,
+    btnInnerR,
+    btnOuterR,
+    ang,
+    halfBaseIn,
+    halfBaseOut,
+    shDx * (0.8 + 0.25 * t),
+    shDy * (0.8 + 0.25 * t),
+  );
+  ctx.shadowColor = `rgba(15, 23, 42, ${((0.14 + 0.36 * t) * (1 - press * 0.52)).toFixed(3)})`;
+  ctx.shadowBlur = (5.8 - press * 3.4) * s;
+  ctx.shadowOffsetX = shDx * 0.28;
+  ctx.shadowOffsetY = shDy * 0.32;
+  ctx.fillStyle = `rgba(30, 41, 59, ${(0.1 + 0.28 * t).toFixed(3)})`;
+  ctx.fill();
+  ctx.restore();
+
+  // 3. Extruded 3D side skirt / base bevel
+  const skirtDx = capDx * 0.25;
+  const skirtDy = capDy * 0.25 + 1.2 * s * (1 - press * 0.6);
+  traceCabinetArcTrap(ctx, cx, cy, btnInnerR, btnOuterR, ang, halfBaseIn, halfBaseOut, skirtDx, skirtDy);
+  const skirtG = ctx.createLinearGradient(bx - 22 * s, by - 28 * s, bx + 22 * s, by + 28 * s);
+  skirtG.addColorStop(0.0, "#ffffff");
+  skirtG.addColorStop(0.42, lerpRgbCss([230, 235, 242], [202, 210, 224], t));
+  skirtG.addColorStop(0.8, lerpRgbCss([204, 212, 224], [148, 160, 180], t));
+  skirtG.addColorStop(1.0, lerpRgbCss([180, 190, 206], [112, 124, 145], t));
+  ctx.fillStyle = skirtG;
+  ctx.fill();
+
+  // Crisp specular outer prism rim on the base skirt
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+  ctx.lineWidth = Math.max(1.5, 0.78 * s);
+  ctx.stroke();
+
+  // 4. Raised chamfered top face (tapered inward like a real arcade acrylic keycap)
+  const topRIn = btnInnerR + 4.4 * s;
+  const topROut = btnOuterR - 4.4 * s;
+  traceCabinetArcTrap(ctx, cx, cy, topRIn, topROut, ang, halfTopIn, halfTopOut, capDx, capDy);
+  const topG = ctx.createLinearGradient(bx - 16 * s, by - 26 * s, bx + 16 * s, by + 26 * s);
+  topG.addColorStop(0.0, "#ffffff");
+  topG.addColorStop(0.32, "#f5f7fb");
+  topG.addColorStop(0.76, "#e3e8f0");
+  topG.addColorStop(1.0, "#d2d9e5");
+  ctx.fillStyle = topG;
+  ctx.fill();
+
+  // Satin specular arc highlight across the upper face
+  ctx.save();
+  ctx.clip();
+  const specG = ctx.createRadialGradient(
+    bx + capDx - 8 * s,
+    by + capDy - 12 * s,
+    1 * s,
+    bx + capDx - 4 * s,
+    by + capDy - 6 * s,
+    (topROut - topRIn) * 0.95,
+  );
+  specG.addColorStop(0.0, "rgba(255, 255, 255, 0.90)");
+  specG.addColorStop(0.45, "rgba(255, 255, 255, 0.22)");
+  specG.addColorStop(1.0, "rgba(15, 23, 42, 0.06)");
+  ctx.fillStyle = specG;
+  ctx.fillRect(bx - 80 * s, by - 80 * s, 160 * s, 160 * s);
+  ctx.restore();
+
+  // Top chamfer catchlight hairline
+  traceCabinetArcTrap(ctx, cx, cy, topRIn, topROut, ang, halfTopIn, halfTopOut, capDx, capDy);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+  ctx.lineWidth = Math.max(1.5, 0.85 * s);
+  ctx.stroke();
+
+  // 5. Subsurface warm yellow LED glow (illuminates from inside the thick acrylic keycap)
+  if (power > 0.015) {
+    // Outer golden bloom spilling gently across the ring edge
+    const outX = cx + Math.cos(ang) * (ringOuterR + 2 * s);
+    const outY = cy + Math.sin(ang) * (ringOuterR + 2 * s);
+    const bloomR = 34 * s;
+    const bloom = ctx.createRadialGradient(outX, outY, 2 * s, outX, outY, bloomR);
+    bloom.addColorStop(0.0, `rgba(250, 204, 21, ${(0.62 * power).toFixed(3)})`);
+    bloom.addColorStop(0.55, `rgba(245, 158, 11, ${(0.22 * power).toFixed(3)})`);
+    bloom.addColorStop(1.0, "rgba(245, 158, 11, 0)");
+    ctx.fillStyle = bloom;
+    ctx.beginPath();
+    ctx.arc(outX, outY, bloomR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Translucent side-wall light pipe (glows amber-gold along the 3D thickness)
+    traceCabinetArcTrap(
+      ctx,
+      cx,
+      cy,
+      btnInnerR,
+      btnOuterR,
+      ang,
+      halfBaseIn,
+      halfBaseOut,
+      capDx * 0.25,
+      capDy * 0.25 + 1.0 * s * (1 - press * 0.6),
+    );
+    ctx.fillStyle = `rgba(245, 158, 11, ${(0.58 * power).toFixed(3)})`;
+    ctx.fill();
+
+    // Bright warm-yellow subsurface core inside the top chamfered cap
+    traceCabinetArcTrap(ctx, cx, cy, topRIn, topROut, ang, halfTopIn, halfTopOut, capDx, capDy);
+    const coreG = ctx.createRadialGradient(
+      bx + capDx,
+      by + capDy,
+      1 * s,
+      bx + capDx,
+      by + capDy,
+      (btnOuterR - btnInnerR) * 0.72,
+    );
+    coreG.addColorStop(0.0, `rgba(255, 253, 224, ${(0.96 * power).toFixed(3)})`);
+    coreG.addColorStop(0.48, `rgba(253, 224, 71, ${(0.88 * power).toFixed(3)})`);
+    coreG.addColorStop(1.0, `rgba(245, 158, 11, ${(0.72 * power).toFixed(3)})`);
+    ctx.fillStyle = coreG;
+    ctx.fill();
+
+    // Crisp illuminated top bevel rim
+    ctx.strokeStyle = `rgba(255, 255, 240, ${(0.95 * power).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.8, 1.05 * s);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the exact CAD 1:1 real-world proportion ("CAD 1:1 真机实测比例", R_outer/R_screen = 1.365)
+ * 3D1 Sandblasted Satin Anodized Silver ring (outer rim highlight ON) + 8 sculpted 3D thick
+ * milky-acrylic arcade buttons (40% pocket depth, 19.6° pockets / 25.4° bridges, zero screw holes).
+ */
+function drawMaigenA1Bezel(ctx: SkinCanvasContext, manifest: SkinManifest): void {
+  const stage = manifest.chartStage;
+  const cx = stage.x + stage.size / 2;
+  const cy = stage.y + stage.size / 2;
+  const screenR = stage.size / 2; // 332px on 1920x1080 (664px playfield)
+  const ringOuterR = Math.round(screenR * 1.365); // 453px (exact 1:1.365 CAD ratio)
+  const ringInnerR = screenR * 1.032; // dark recessed optical glass gasket
+  const s = screenR / 106;
+
+  ctx.save();
+
+  // 1. Grounding soft ambient shadow behind the ring chassis
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringOuterR, 0, Math.PI * 2);
+  ctx.shadowColor = "rgba(15, 23, 42, 0.32)";
+  ctx.shadowBlur = 28 * s * 0.55;
+  ctx.shadowOffsetY = 8 * s * 0.55;
+  ctx.fillStyle = "#dfe4ec";
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Annular clipped 3D1 Uniform Sandblasted Satin Anodized Silver Ring Body (NO pie-slice patches)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringOuterR, 0, Math.PI * 2);
+  ctx.arc(cx, cy, screenR, 0, Math.PI * 2, true);
+  ctx.clip("evenodd");
+
+  const satin = ctx.createLinearGradient(cx, cy - ringOuterR, cx, cy + ringOuterR);
+  satin.addColorStop(0.0, "#eaeef4");
+  satin.addColorStop(0.5, "#dfe4ec");
+  satin.addColorStop(1.0, "#d2d8e3");
+  ctx.fillStyle = satin;
+  ctx.fillRect(cx - ringOuterR, cy - ringOuterR, ringOuterR * 2, ringOuterR * 2);
+
+  // Subtle radial dome shading so the ring itself feels gently curved/thick without harsh stripes
+  const dome = ctx.createRadialGradient(cx, cy, screenR, cx, cy, ringOuterR);
+  dome.addColorStop(0.0, "rgba(15, 23, 42, 0.10)");
+  dome.addColorStop(0.22, "rgba(255, 255, 255, 0.10)");
+  dome.addColorStop(0.84, "rgba(255, 255, 255, 0.03)");
+  dome.addColorStop(1.0, "rgba(15, 23, 42, 0.12)");
+  ctx.fillStyle = dome;
+  ctx.fillRect(cx - ringOuterR, cy - ringOuterR, ringOuterR * 2, ringOuterR * 2);
+  ctx.restore();
+
+  // 3. Chamfered outer hairline + Outer Rim Highlight ON (per user recipe)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringOuterR, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.16)";
+  ctx.lineWidth = Math.max(1.5, 0.78 * s);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringOuterR - 1.5 * s * 0.72, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+  ctx.lineWidth = Math.max(1.5, 0.75 * s);
+  ctx.stroke();
+
+  // Dark optical screen gasket (1.00R .. 1.032R)
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringInnerR, 0, Math.PI * 2);
+  ctx.arc(cx, cy, screenR, 0, Math.PI * 2, true);
+  ctx.fillStyle = "#10141c";
+  ctx.fill("evenodd");
+  ctx.restore();
+
+  // 4. Eight Sculpted 3D1 Thick Milky-Acrylic Arcade Buttons (40% pocket depth)
+  for (let i = 0; i < 8; i++) {
+    draw3D1CabinetButton(ctx, cx, cy, screenR, ringOuterR, i, 0, 0);
+  }
+
+  // 5. Circular deep obsidian playfield interior
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, screenR, 0, Math.PI * 2);
+  ctx.fillStyle = "#080a0f";
+  ctx.fill();
+  ctx.clip();
+  const stageBg = ctx.createRadialGradient(cx, cy, screenR * 0.35, cx, cy, screenR);
+  stageBg.addColorStop(0.0, "rgba(20, 26, 38, 0.25)");
+  stageBg.addColorStop(1.0, "rgba(0, 0, 0, 0.72)");
+  ctx.fillStyle = stageBg;
+  ctx.fillRect(cx - screenR, cy - screenR, screenR * 2, screenR * 2);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * Renders the maigen-prism / maigen-circle frame with A1 metallic 8-button arcade ring,
+ * AchievementBase sprite card, stroked B15/B35 header, and clean frosted-glass comment card.
  */
 function renderMaigenBackdropContent(
   ctx: SkinCanvasContext,
@@ -1544,7 +2289,7 @@ function renderMaigenBackdropContent(
   fonts: { sans: string; num: string },
   t: B50ThemeConfig,
 ): void {
-  const { entry, user, orderIndex, totalCount, coverImg, manifest, assets } = params;
+  const { entry, coverImg, manifest, assets } = params;
   const baseW = metrics.baseWidth;
   const baseH = metrics.baseHeight;
   const diffIdx = Math.max(0, Math.min(4, entry.chartIndex ?? 3));
@@ -1552,14 +2297,20 @@ function renderMaigenBackdropContent(
   const rankInfo = getRankInfo(entry.achievement);
   const mc = manifest.maigenCard ?? { x: 940, y: 170, scale: 0.55 };
 
-  // 1. Draw 1920x1080 cabinet mascot + "心得&感受" board frame (`content_base_maimai.png`)
+  // 1. Left: A1 实机白银 8 键环 around chartStage; Right: preserve 100% of original `content_base_maimai.png`
+  //    (alpha-verified empty valley x=810..830 separates old left washing machine from right 心得&感受 + mascots)
+  drawMaigenA1Bezel(ctx, manifest);
   if (isDrawableReady(assets?.contentFrameImage)) {
+    const splitX = 820;
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(splitX, 0, baseW - splitX, baseH);
+    ctx.clip();
     ctx.drawImage(assets.contentFrameImage, 0, 0, baseW, baseH);
     ctx.restore();
   }
 
-  // 2. Top-right section header ("B15 #1" / "B35 #35" + sequence counter)
+  // 2. Top-right section header ("B15 #1" / "B35 #35")
   const headerX = mc.headerX ?? 940;
   const headerY = mc.headerY ?? 100;
   const headerFs = mc.headerFontSize ?? 50;
@@ -1573,12 +2324,6 @@ function renderMaigenBackdropContent(
   ctx.font = `900 ${headerFs}px ${fonts.num}`;
   ctx.fillStyle = "#ffffff";
   drawStyledText(ctx, `${sectionTag} #${entry.rank}`, headerX, headerY, headerStroke, headerStrokeW);
-
-  const seqLabel = `${orderIndex} / ${totalCount}`;
-  ctx.font = `800 28px ${fonts.num}`;
-  ctx.textAlign = "right";
-  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-  drawStyledText(ctx, seqLabel, Math.min(baseW - 60, mc.x + Math.round(1609 * mc.scale)), headerY + 18, headerStroke, 4);
   ctx.restore();
 
   // 3. Authentic 1609x504 AchievementBase Score Card scaled by `mc.scale` (0.55 -> 885x277)
@@ -1607,7 +2352,7 @@ function renderMaigenBackdropContent(
     ctx.fill();
   }
 
-  // Jacket at (44, 53, 399x399)
+  // Jacket at (44, 53, 399x399) + authentic Score Hub DX/STD chart-type badge at cover top-left
   ctx.save();
   roundRectPath(ctx, 44, 53, 399, 399, 8);
   ctx.fillStyle = "#1e293b";
@@ -1618,21 +2363,34 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  // Chart Type (`DX` / `STD`) at (1200, 75, 180x50)
-  const chartTypeCode = entry.type === "dx" ? "DX" : "STD";
+  const chartTypeCode = entry.type === "standard" ? "STD" : "DX";
   const typeImg = lookupBadgeImage(assets, chartTypeCode);
+  // Hang cleanly onto the top-left corner of the purple outer jacket frame border (unclipped)
+  const coverTagX = -6;
+  const coverTagY = -10;
   if (typeImg) {
-    ctx.drawImage(typeImg, 1200, 75, 180, 50);
+    const { w: tw, h: th } = getImageSize(typeImg);
+    const drawW = 162; // ~89px on 1920x1080 at scale=0.55
+    const drawH = tw > 0 ? Math.round(drawW * (th / tw)) : 60;
+    ctx.save();
+    ctx.shadowColor = "rgba(15, 23, 42, 0.45)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+    ctx.drawImage(typeImg, coverTagX, coverTagY, drawW, drawH);
+    ctx.restore();
   } else {
     ctx.save();
-    roundRectPath(ctx, 1220, 76, 140, 46, 12);
-    ctx.fillStyle = entry.type === "dx" ? "#fb923c" : "#3b82f6";
+    roundRectPath(ctx, coverTagX, coverTagY, 132, 48, 24);
+    ctx.shadowColor = "rgba(15, 23, 42, 0.45)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = entry.type === "standard" ? "#38bdf8" : "#fb923c";
     ctx.fill();
-    ctx.font = `900 28px ${fonts.num}`;
+    ctx.font = `900 26px ${fonts.num}`;
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(chartTypeCode, 1290, 99);
+    ctx.fillText(chartTypeCode, coverTagX + 66, coverTagY + 25);
     ctx.restore();
   }
 
@@ -1729,36 +2487,57 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  // Single Rating centered at (670, 458)
+  // Single Rating Box (517..774, y=430..489, fill=#343434): replace tiny baked arrow with larger crisp arrow + bold 46px rating
   ctx.save();
+  // Cleanly mask the small baked-in 24x25 arrow inside Box 1 on card templates
+  ctx.fillStyle = "#343434";
+  ctx.fillRect(574, 436, 44, 46);
+
+  // Larger authentic red-outlined cream-yellow up-arrow centered at (584, 459.5) (~34x36px local)
+  ctx.beginPath();
+  ctx.moveTo(584, 441); // top apex
+  ctx.lineTo(601, 459); // right wing
+  ctx.lineTo(592, 459); // inner right
+  ctx.lineTo(592, 477); // bottom right
+  ctx.lineTo(576, 477); // bottom left
+  ctx.lineTo(576, 459); // inner left
+  ctx.lineTo(567, 459); // left wing
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = "#dc2626";
+  ctx.stroke();
+  ctx.fillStyle = "#fef3c7";
+  ctx.fill();
+
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = `800 34px ${fonts.num}`;
+  ctx.font = `800 46px ${fonts.num}`;
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(String(entry.rating), 670, 458);
+  ctx.fillText(String(entry.rating), 678, 461);
   ctx.restore();
 
-  // DX Star icon at (820, 439, 45x45) + star count at (886, 458)
+  // DX Star Box (788..941, y=430..489): larger 54x54 star icon + bold 46px star count
   const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
   const starTier = getDxStarAssetTier(stars);
   const starImg = assets?.dxStars?.[starTier];
   if (isDrawableReady(starImg)) {
-    ctx.drawImage(starImg, 820, 439, 45, 45);
+    ctx.drawImage(starImg, 812, 432.5, 54, 54);
   } else {
     ctx.save();
-    ctx.font = `800 32px ${fonts.sans}`;
+    ctx.font = `800 42px ${fonts.sans}`;
     ctx.fillStyle = stars >= 5 ? "#fbbf24" : stars >= 3 ? "#fb923c" : stars >= 1 ? "#4ade80" : "#64748b";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("★", 842, 460);
+    ctx.fillText("★", 839, 460);
     ctx.restore();
   }
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = `800 34px ${fonts.num}`;
+  ctx.font = `800 46px ${fonts.num}`;
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(String(stars), 886, 458);
+  ctx.fillText(String(stars), 898, 461);
   ctx.restore();
 
   // FC / AP Combo Status at (960, 425, 70x70)
@@ -1803,28 +2582,114 @@ function renderMaigenBackdropContent(
     }
   }
 
-  // Rank & optional DX Score readout
-  ctx.save();
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
-  ctx.font = `900 42px ${fonts.num}`;
-  ctx.fillStyle = rankInfo.color;
-  drawStyledText(ctx, rankInfo.label, 1148, 458, "#000000", 6);
-  if (t.showDxScore !== false && entry.dxScore != null) {
-    const dxLabel =
-      entry.dxScoreMax != null ? `DX ${entry.dxScore}/${entry.dxScoreMax}` : `DX ${entry.dxScore}`;
-    ctx.font = `800 26px ${fonts.num}`;
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#ffffff";
-    drawStyledText(ctx, dxLabel, 1582, 460, "#000000", 5);
+  // Rank PNG badge + cohesive dark DX Score capsule aligned with left info bar (center y=462)
+  const subBarCenterY = 462;
+  const rankX = 1142;
+  let rankRightX = rankX;
+  const rankImg = lookupBadgeImage(assets, rankInfo.label);
+  if (rankImg) {
+    const { w: rw, h: rh } = getImageSize(rankImg);
+    const drawH = 100; // ~55px on 1920x1080 at scale=0.55
+    const drawW = rh > 0 ? Math.round(drawH * (rw / rh)) : 213;
+    const drawY = Math.round(subBarCenterY - drawH / 2);
+    ctx.save();
+    ctx.shadowColor = "rgba(15, 23, 42, 0.42)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+    ctx.drawImage(rankImg, rankX, drawY, drawW, drawH);
+    ctx.restore();
+    rankRightX = rankX + drawW;
+  } else {
+    ctx.save();
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = `900 46px ${fonts.num}`;
+    ctx.fillStyle = rankInfo.color;
+    drawStyledText(ctx, rankInfo.label, rankX + 6, subBarCenterY, "#000000", 6);
+    rankRightX = rankX + 6 + Math.ceil(ctx.measureText(rankInfo.label).width);
+    ctx.restore();
   }
-  ctx.restore();
+
+  if (t.showDxScore !== false && entry.dxScore != null) {
+    const dxCurStr = String(entry.dxScore);
+    const dxMaxStr = entry.dxScoreMax != null ? String(entry.dxScoreMax) : null;
+    const pillX = rankRightX + 12;
+    const pillH = 78; // ~43px on 1920x1080, matching left purple info bar height (84px local)
+    const pillY = Math.round(subBarCenterY - pillH / 2);
+    const pillR = 18;
+    const padX = 22;
+    const maxPillW = 280; // Aligns right edge cleanly with card & comment board (~1830-1845px on 1920)
+    const maxNumW = maxPillW - padX * 2;
+
+    ctx.save();
+    // Pick largest crisp tabular font size (44px..32px local => ~24.2px..17.6px on 1920x1080)
+    let numFs = 44;
+    const measureDxText = (fs: number) => {
+      ctx.font = `800 ${fs}px ${fonts.num}`;
+      const curW = ctx.measureText(dxCurStr).width;
+      if (!dxMaxStr) return { total: curW, curW, slashW: 0, maxW: 0 };
+      const slashW = ctx.measureText(" / ").width * 0.78;
+      ctx.font = `700 ${Math.round(fs * 0.9)}px ${fonts.num}`;
+      const maxW = ctx.measureText(dxMaxStr).width;
+      return { total: curW + slashW + maxW, curW, slashW, maxW };
+    };
+    let measured = measureDxText(numFs);
+    while (numFs > 32 && measured.total > maxNumW) {
+      numFs -= 2;
+      measured = measureDxText(numFs);
+    }
+
+    const pillW = Math.min(maxPillW, Math.ceil(measured.total + padX * 2));
+
+    // Outer dark charcoal capsule with subtle drop shadow & crisp rim
+    ctx.save();
+    roundRectPath(ctx, pillX, pillY, pillW, pillH, pillR);
+    ctx.shadowColor = "rgba(15, 23, 42, 0.38)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+    ctx.fillStyle = "rgba(36, 39, 46, 0.92)";
+    ctx.fill();
+    ctx.restore();
+
+    roundRectPath(ctx, pillX, pillY, pillW, pillH, pillR);
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+    ctx.stroke();
+
+    // Inner subtle rim
+    roundRectPath(ctx, pillX + 2, pillY + 2, pillW - 4, pillH - 4, pillR - 2);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.stroke();
+
+    // Clean centered tabular DX score numbers (no DX tag inside pill)
+    let tx = pillX + (pillW - measured.total) / 2;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = `800 ${numFs}px ${fonts.num}`;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(dxCurStr, tx, subBarCenterY + 1);
+    if (dxMaxStr) {
+      tx += measured.curW;
+      ctx.font = `700 ${Math.round(numFs * 0.85)}px ${fonts.num}`;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.52)";
+      ctx.textAlign = "center";
+      ctx.fillText("/", tx + measured.slashW / 2, subBarCenterY + 1);
+      tx += measured.slashW;
+      ctx.textAlign = "left";
+      ctx.font = `700 ${Math.round(numFs * 0.9)}px ${fonts.num}`;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(dxMaxStr, tx, subBarCenterY + 1);
+    }
+    ctx.restore();
+  }
 
   ctx.restore();
 
-  // 4. Player Comment inside "心得&感受" board
+  // 4. Player Comment inside original "心得&感受" board (strictly user comment only — zero metadata clutter)
   const commentSlot = manifest.slots.commentBox ?? {};
-  if (commentSlot.visible !== false) {
+  const trimmedComment = entry.comment?.trim() ?? "";
+  if (commentSlot.visible !== false && trimmedComment) {
     const cX = commentSlot.x ?? 1037;
     const cY = commentSlot.y ?? 608;
     const cW = commentSlot.width ?? 710;
@@ -1832,77 +2697,22 @@ function renderMaigenBackdropContent(
     const defaultFs = commentSlot.fontSize ?? 28;
     const commentFs =
       t.commentFontSize && t.commentFontSize !== DEFAULT_THEME.commentFontSize
-        ? Math.max(18, Math.min(36, t.commentFontSize))
+        ? Math.max(12, Math.min(96, t.commentFontSize))
         : defaultFs;
     const strokeCol = commentSlot.strokeColor ?? "#000000";
     const strokeW = commentSlot.strokeWidth ?? 4;
-    const hasComment = Boolean(entry.comment && entry.comment.trim());
+    const lineH = Math.round(commentFs * 1.35);
 
     ctx.save();
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     ctx.fillStyle = commentSlot.color || "#ffffff";
-
-    if (hasComment && entry.comment) {
-      ctx.font = `700 ${commentFs}px ${fonts.sans}`;
-      const lineH = Math.round(commentFs + 11);
-      const maxLines = Math.max(1, Math.floor((cH - 46) / lineH));
-      const lines = wrapTextLines(ctx, entry.comment.trim(), cW, maxLines);
-      lines.forEach((line, i) => {
-        drawStyledText(ctx, line, cX, cY + i * lineH, strokeCol, strokeW);
-      });
-
-      const metaParts = [entry.artist, entry.version, `BPM ${entry.bpm}`];
-      if (t.showCharter !== false && entry.charter) metaParts.push(`谱师: ${entry.charter}`);
-      ctx.font = `700 20px ${fonts.sans}`;
-      ctx.fillStyle = "rgba(226, 232, 240, 0.95)";
-      drawTruncatedText(ctx, metaParts.filter(Boolean).join("  ·  "), cX, cY + cH - 26, cW, strokeCol, 3.5);
-    } else {
-      ctx.font = `700 ${commentFs}px ${fonts.sans}`;
-      const infoLines = [
-        `曲师：${entry.artist || "—"}`,
-        `版本：${entry.version || "—"}   ·   BPM ${entry.bpm}`,
-      ];
-      if (t.showCharter !== false) {
-        infoLines.push(`谱师：${entry.charter || "—"}`);
-      }
-      if (t.showDxScore !== false && entry.dxScore != null) {
-        const dxText =
-          entry.dxScoreMax != null ? `${entry.dxScore} / ${entry.dxScoreMax}` : String(entry.dxScore);
-        infoLines.push(`DX 分数：${dxText}  (${"★".repeat(stars)}${"☆".repeat(5 - stars)})`);
-      }
-      infoLines.push(`曲目 ID：#${entry.musicId}`);
-      const lineH = Math.round(commentFs + 18);
-      infoLines.forEach((line, i) => {
-        drawTruncatedText(ctx, line, cX, cY + 10 + i * lineH, cW, strokeCol, strokeW);
-      });
-    }
-    ctx.restore();
-  }
-
-  // 5. Stroked footer watermark
-  const footerSlot = manifest.slots.footer ?? {};
-  if (footerSlot.visible !== false) {
-    const fX = footerSlot.x ?? 960;
-    const fY = footerSlot.y ?? 1044;
-    const fW = footerSlot.maxWidth ?? 880;
-    const fSize = footerSlot.fontSize ?? 21;
-    const fStroke = footerSlot.strokeColor ?? "#000000";
-    const fStrokeW = footerSlot.strokeWidth ?? 4;
-    ctx.save();
-    ctx.textBaseline = "middle";
-    ctx.textAlign = "left";
-    ctx.font = `800 ${fSize}px ${fonts.sans}`;
-    ctx.fillStyle = footerSlot.color || "#ffffff";
-    drawTruncatedText(
-      ctx,
-      `${user.displayName}   ·   DX Rating ${user.rating}   (B35 ${user.b35Sum} + B15 ${user.b15Sum})`,
-      fX,
-      fY,
-      fW,
-      fStroke,
-      fStrokeW,
-    );
+    ctx.font = `700 ${commentFs}px ${fonts.sans}`;
+    const maxLines = Math.max(1, Math.floor(cH / lineH));
+    const lines = wrapTextLines(ctx, trimmedComment, cW, maxLines);
+    lines.forEach((line, i) => {
+      drawStyledText(ctx, line, cX, cY + i * lineH, strokeCol, strokeW);
+    });
     ctx.restore();
   }
 }
@@ -2356,7 +3166,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     const cH = commentSlot.height ?? 204;
     const cRadius = commentSlot.radius ?? 18;
     const requestedSize = t.commentFontSize ?? commentSlot.fontSize ?? 22;
-    const commentFontSize = Math.max(16, Math.min(30, requestedSize));
+    const commentFontSize = Math.max(12, Math.min(96, requestedSize));
 
     ctx.save();
     roundRectPath(ctx, cX, cY, cW, cH, cRadius);
@@ -2380,7 +3190,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.textBaseline = "top";
     ctx.font = `500 ${commentFontSize}px ${fonts.sans}`;
     ctx.fillStyle = commentSlot.color || colors.subText;
-    const lineH = commentFontSize + 9;
+    const lineH = Math.round(commentFontSize * 1.35);
     const maxLines = Math.max(1, Math.floor((cH - 30) / lineH));
     const lines = wrapTextLines(ctx, entry.comment.trim(), cW - 58, maxLines);
     lines.forEach((line, i) => {
@@ -2513,6 +3323,135 @@ export function renderClipForeground(ctx: SkinCanvasContext, params: RenderClipF
   ctx.restore();
 }
 
+export interface LedChartNoteLike {
+  type: string;
+  position: number | string;
+  timingMs: number;
+  duration?: number;
+  durationMs?: number;
+  bpm?: number;
+  isHeadless?: boolean;
+}
+
+export interface LedChartLike {
+  notes: readonly LedChartNoteLike[];
+}
+
+const MIRROR_BUTTON_H = [0, 8, 7, 6, 5, 4, 3, 2, 1];
+const MIRROR_BUTTON_V = [0, 4, 3, 2, 1, 8, 7, 6, 5];
+const MIRROR_BUTTON_180 = [0, 5, 6, 7, 8, 1, 2, 3, 4];
+
+function mapMirroredButton(btn: number, mirrorMode: MirrorModeOption): number {
+  switch (mirrorMode) {
+    case "horizontal":
+      return MIRROR_BUTTON_H[btn] ?? btn;
+    case "vertical":
+      return MIRROR_BUTTON_V[btn] ?? btn;
+    case "rotate180":
+      return MIRROR_BUTTON_180[btn] ?? btn;
+    default:
+      return btn;
+  }
+}
+
+/**
+ * Computes real-time 8-button LED hit intensities (`[0..1]` for buttons 1..8, index 0..7)
+ * synchronized to `currentTimingMs` and honoring `mirrorMode` identically to `MainRenderer`.
+ */
+export function computeActiveButtonLeds(
+  chart: LedChartLike | null | undefined,
+  currentTimingMs: number,
+  mirrorMode: MirrorModeOption = "none",
+): [number, number, number, number, number, number, number, number] {
+  const leds: [number, number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0, 0];
+  if (!chart || !chart.notes || chart.notes.length === 0 || !Number.isFinite(currentTimingMs)) {
+    return leds;
+  }
+
+  for (let i = 0; i < chart.notes.length; i++) {
+    const note = chart.notes[i];
+    if (typeof note.position !== "number" || note.position < 1 || note.position > 8) continue;
+    const type = note.type;
+    if (type === "hold-end" || type === "hold-end-simultaneous") continue;
+    if (type === "slide" && note.isHeadless) continue;
+
+    const dt = currentTimingMs - note.timingMs;
+    if (dt < 0) continue;
+
+    let intensity = 0;
+    if (type === "hold-start" || type === "hold-start-simultaneous") {
+      const durMs =
+        typeof note.durationMs === "number" && note.durationMs > 0
+          ? note.durationMs
+          : note.duration && note.bpm && note.bpm > 0
+            ? (60000 * note.duration) / note.bpm
+            : 0;
+      if (dt <= durMs) {
+        intensity = 0.92 + 0.08 * Math.sin(dt * 0.025);
+      } else if (dt < durMs + 160) {
+        intensity = 0.92 * Math.pow(1 - (dt - durMs) / 160, 1.8);
+      }
+    } else if (dt < 200) {
+      intensity = Math.pow(1 - dt / 200, 1.8);
+    }
+
+    if (intensity > 0.005) {
+      const mirroredBtn = mapMirroredButton(note.position, mirrorMode);
+      const idx = mirroredBtn - 1;
+      if (idx >= 0 && idx < 8 && intensity > leds[idx]) {
+        leds[idx] = intensity;
+      }
+    }
+  }
+
+  return leds;
+}
+
+/**
+ * Ultra-fast (<0.2ms/frame) warm arcade yellow LED hit overlay for the 8 CAD bezel buttons.
+ * Returns immediately when all buttons are idle (`max <= 0.005`).
+ */
+export function renderCabinetButtonLeds(
+  ctx: SkinCanvasContext,
+  metrics: { width: number; height: number; scaleX?: number; scaleY?: number },
+  skin: SkinManifest | LoadedSkin,
+  intensities: readonly number[],
+): void {
+  if (!intensities || intensities.length === 0) return;
+  let maxVal = 0;
+  for (let i = 0; i < 8 && i < intensities.length; i++) {
+    if (intensities[i] > maxVal) maxVal = intensities[i];
+  }
+  if (maxVal <= 0.005) return;
+
+  const manifest: SkinManifest = "manifest" in skin ? skin.manifest : skin;
+  if (manifest.layoutPreset !== "maigen" && manifest.layoutPreset !== "scorehub") return;
+
+  const baseW = manifest.baseWidth || 1920;
+  const baseH = manifest.baseHeight || 1080;
+  const sx = metrics.scaleX ?? metrics.width / baseW;
+  const sy = metrics.scaleY ?? metrics.height / baseH;
+
+  const stage = manifest.chartStage;
+  const cx = stage.x + stage.size / 2;
+  const cy = stage.y + stage.size / 2;
+  const screenR = stage.size / 2;
+  const ringOuterR = Math.round(screenR * 1.365);
+
+  ctx.save();
+  ctx.scale(sx, sy);
+
+  for (let i = 0; i < 8; i++) {
+    const raw = intensities[i] ?? 0;
+    if (raw <= 0.005) continue;
+    const k = Math.min(1, raw);
+    const press = Math.min(1, k * 1.15);
+    draw3D1CabinetButton(ctx, cx, cy, screenR, ringOuterR, i, k, press);
+  }
+
+  ctx.restore();
+}
+
 export function renderProgressBar(
   ctx: SkinCanvasContext,
   width: number,
@@ -2540,26 +3479,79 @@ export interface RenderSlideFrameParams {
 }
 
 /**
- * Renders an OP or ED slide card matching the active skin's `layoutPreset`:
- * - `"maigen"`: mai-gen-videob50 PRiSM sky + intro_base_maimai_prism.png + stroked text
- * - `"scorehub"`: Score Hub pastel sky + 1:1 Profile Nameplate + frosted showcase card + design.png credit bar
- * - `"classic"`: 50-jacket mosaic + dark glass card (for custom third-party skins)
+ * Word-aware CJK + English text wrapper preserving explicit `\n` newlines and empty lines.
+ */
+function wrapSlideParagraphs(
+  ctx: SkinCanvasContext,
+  text: string,
+  maxWidth: number,
+): string[] {
+  const lines: string[] = [];
+  const paragraphs = text.replace(/\r/g, "").split("\n");
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push("");
+      continue;
+    }
+    // Tokenize into ASCII word runs, whitespace runs, and individual CJK/Unicode chars
+    const tokens = para.match(/[A-Za-z0-9_.'’+-]+|\s+|[^\sA-Za-z0-9_.'’+-]/g) ?? Array.from(para);
+    let current = "";
+    for (const token of tokens) {
+      if (!current && /^\s+$/.test(token)) continue;
+      const next = current + token;
+      if (ctx.measureText(next).width <= maxWidth) {
+        current = next;
+        continue;
+      }
+      if (current) {
+        lines.push(current.trimEnd());
+        current = "";
+        if (/^\s+$/.test(token)) continue;
+      }
+      // If a single token is wider than maxWidth, break it character by character
+      if (ctx.measureText(token).width > maxWidth) {
+        for (const ch of Array.from(token)) {
+          const nextCh = current + ch;
+          if (ctx.measureText(nextCh).width > maxWidth && current) {
+            lines.push(current);
+            current = ch;
+          } else {
+            current = nextCh;
+          }
+        }
+      } else {
+        current = token;
+      }
+    }
+    if (current) {
+      lines.push(current.trimEnd());
+    }
+  }
+  return lines;
+}
+
+/**
+ * Renders a clean unified Text Slide card:
+ * - Draws ONLY the active skin's clean slide background (`introBgImage` / `bgImage` / gradient).
+ * - ZERO automatic hardcoded eyebrows, ratings, or default fallback OP text.
+ * - Stacks `normalizeSlideBlocks(slide)` top-to-bottom, vertically centered as a group,
+ *   respecting per-block `fontSize`, `bold`, `color`, `align`, `strokeColor`/`strokeWidth`,
+ *   explicit `\n` line breaks, and CJK + English wrapping.
  */
 export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFrameParams): void {
-  const { data, width, height, manifest, assets, covers, slide, kind = "op" } = params;
+  const { data, width, height, manifest, assets, covers, slide } = params;
   const baseW = manifest.baseWidth || 1920;
   const baseH = manifest.baseHeight || 1080;
   const sx = width / baseW;
   const sy = height / baseH;
   const fonts = resolveFonts(manifest, assets);
-  const colors = manifest.colors;
 
   const bgStops = manifest.background.gradientStops ?? ["#0b1020", "#111827", "#090d16"];
 
   ctx.save();
   ctx.scale(sx, sy);
 
-  // Base gradient
+  // 1. Clean skin background layer (zero hardcoded text/nameplates/eyebrows)
   const bg = ctx.createLinearGradient(0, 0, 0, baseH);
   bg.addColorStop(0, bgStops[0]);
   bg.addColorStop(0.5, bgStops[1]);
@@ -2567,426 +3559,170 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, baseW, baseH);
 
-  // Score Hub Nameplate OP / ED slide mode
+  let hasFramedIntroBg = false;
+
   if (manifest.layoutPreset === "scorehub") {
-    if (isDrawableReady(assets?.bgImage)) {
-      ctx.save();
-      drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
-      ctx.restore();
-    }
-
-    // Centered 1:1 Score Hub Profile Nameplate (800x130 * 1.35 = 1080x176)
-    drawScoreHubNameplate(ctx, data.user, assets, fonts, 420, 102, 1.35);
-
-    // Centered Frosted Score Hub Showcase Card (1080x530)
-    const boxX = 420;
-    const boxY = 316;
-    const boxW = 1080;
-    const boxH = 530;
-
-    ctx.save();
-    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
-    ctx.shadowColor = "rgba(30, 27, 75, 0.16)";
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 8;
-    ctx.fillStyle = "rgba(255, 255, 255, 0.90)";
-    ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(124, 129, 255, 0.42)";
-    ctx.stroke();
-
-    // Top rainbow accent ribbon inside card
-    ctx.save();
-    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
-    ctx.clip();
-    const rib = ctx.createLinearGradient(boxX, boxY, boxX + boxW, boxY);
-    rib.addColorStop(0, "#7c81ff");
-    rib.addColorStop(0.35, "#38bdf8");
-    rib.addColorStop(0.68, "#34d399");
-    rib.addColorStop(1, "#f472b6");
-    ctx.fillStyle = rib;
-    ctx.fillRect(boxX, boxY, boxW, 8);
-    ctx.restore();
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-
-    if (!slide) {
-      ctx.font = `800 26px ${fonts.num}`;
-      ctx.fillStyle = "#6366f1";
-      ctx.fillText("MAIMAI DX  ·  BEST 50 SHOWCASE", baseW / 2, boxY + 46);
-
-      ctx.font = `900 72px ${fonts.sans}`;
-      ctx.fillStyle = "#1e1b4b";
-      drawTruncatedText(ctx, data.user.displayName, baseW / 2, boxY + 100, boxW - 100);
-
-      if (data.user.title) {
-        ctx.font = `700 26px ${fonts.sans}`;
-        ctx.fillStyle = "#7c3aed";
-        drawTruncatedText(ctx, `「${data.user.title}」`, baseW / 2, boxY + 196, boxW - 120);
-      }
-
-      const rGrad = ctx.createLinearGradient(baseW / 2 - 260, 0, baseW / 2 + 260, 0);
-      rGrad.addColorStop(0, "#ec4899");
-      rGrad.addColorStop(0.35, "#8b5cf6");
-      rGrad.addColorStop(0.7, "#3b82f6");
-      rGrad.addColorStop(1, "#10b981");
-      ctx.font = `900 62px ${fonts.num}`;
-      ctx.fillStyle = rGrad;
-      ctx.fillText(`DX RATING  ${data.user.rating}`, baseW / 2, boxY + 262);
-
-      // B35 / B15 / Date pills
-      ctx.font = `800 26px ${fonts.num}`;
-      ctx.fillStyle = "#334155";
-      ctx.fillText(
-        `OLD B35: ${data.user.b35Sum}   |   NEW B15: ${data.user.b15Sum}   |   ${data.generatedAt.slice(0, 10)}`,
-        baseW / 2,
-        boxY + 362,
-      );
-
-      ctx.font = `600 20px ${fonts.sans}`;
-      ctx.fillStyle = "#64748b";
-      ctx.fillText(
-        "maimai Score Hub  ·  1:1 B50 Card & Nameplate Video Edition",
-        baseW / 2,
-        boxY + 448,
-      );
-    } else {
-      ctx.font = `800 24px ${fonts.num}`;
-      ctx.fillStyle = kind === "op" ? "#6366f1" : "#ec4899";
-      ctx.fillText(kind === "op" ? "MAIMAI DX  ·  BEST 50" : "THANKS FOR WATCHING", baseW / 2, boxY + 44);
-
-      ctx.font = `900 58px ${fonts.sans}`;
-      ctx.fillStyle = "#1e1b4b";
-      drawTruncatedText(ctx, slide.title || data.user.displayName, baseW / 2, boxY + 96, boxW - 100);
-
-      if (slide.subtitle) {
-        ctx.font = `700 30px ${fonts.sans}`;
-        ctx.fillStyle = "#6366f1";
-        drawTruncatedText(ctx, slide.subtitle, baseW / 2, boxY + 180, boxW - 120);
-      }
-
-      if (slide.body) {
-        ctx.font = `600 30px ${fonts.sans}`;
-        ctx.fillStyle = "#334155";
-        const lines = wrapTextLines(ctx, slide.body, boxW - 140, 6);
-        const startY = boxY + (slide.subtitle ? 246 : 204);
-        lines.forEach((line, i) => {
-          ctx.fillText(line, baseW / 2, startY + i * 44);
-        });
-      }
-
-      ctx.font = `700 21px ${fonts.num}`;
-      ctx.fillStyle = "#64748b";
-      ctx.fillText(
-        `${data.user.displayName}  ·  DX Rating ${data.user.rating}  (B35 ${data.user.b35Sum} + B15 ${data.user.b15Sum})`,
-        baseW / 2,
-        boxY + boxH - 48,
-      );
-    }
-    ctx.restore();
-
-    // Official Score Hub footer bar centered at bottom
-    drawScoreHubFooterBar(ctx, assets, fonts, 560, 896, 800, 74, "Generated by MaiScoreHub");
-
-    if (isDrawableReady(assets?.overlayImage)) {
-      ctx.save();
-      ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
-      ctx.restore();
-    }
-
-    ctx.restore();
-    return;
-  }
-
-  // Authentic mai-gen-videob50 OP/ED slide mode
-  if (manifest.layoutPreset === "maigen" || isDrawableReady(assets?.introBgImage)) {
+    drawScoreHubSchemeABackground(ctx, baseW, baseH);
+  } else if (manifest.layoutPreset === "maigen" || isDrawableReady(assets?.introBgImage)) {
     if (isDrawableReady(assets?.bgImage)) {
       ctx.save();
       ctx.filter = "brightness(0.78)";
       drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
       ctx.restore();
     }
-
     if (isDrawableReady(assets?.introBgImage)) {
+      hasFramedIntroBg = true;
       ctx.save();
       ctx.drawImage(assets.introBgImage, 0, 0, baseW, baseH);
       ctx.restore();
-    } else {
-      ctx.save();
-      roundRectPath(ctx, 175, 100, 1570, 880, 28);
-      ctx.fillStyle = "rgba(210, 250, 245, 0.86)";
-      ctx.fill();
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "#ffffff";
-      ctx.stroke();
-      ctx.restore();
     }
-
-    const introStyle = manifest.background.introTextStyle ?? {};
-    const strokeColor = introStyle.strokeColor ?? "#000000";
-    const strokeW = introStyle.strokeWidth ?? 5;
-    const textColor = introStyle.color ?? "#ffffff";
-    const bodyFs = introStyle.fontSize ?? 44;
-
-    ctx.save();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-
-    if (!slide) {
-      ctx.font = `800 34px ${fonts.num}`;
-      ctx.fillStyle = "#ff87a3";
-      drawStyledText(ctx, "MAIMAI DX  ·  BEST 50 SHOWCASE", baseW / 2, 220, strokeColor, strokeW);
-
-      ctx.font = `900 84px ${fonts.sans}`;
-      ctx.fillStyle = textColor;
-      drawTruncatedText(ctx, data.user.displayName, baseW / 2, 295, 1340, strokeColor, strokeW + 2);
-
-      if (data.user.title) {
-        ctx.font = `700 32px ${fonts.sans}`;
-        ctx.fillStyle = "#fde047";
-        drawTruncatedText(ctx, `「${data.user.title}」`, baseW / 2, 415, 1300, strokeColor, strokeW);
-      }
-
-      ctx.font = `900 66px ${fonts.num}`;
-      const rGrad = ctx.createLinearGradient(baseW / 2 - 280, 0, baseW / 2 + 280, 0);
-      rGrad.addColorStop(0, "#ff87a3");
-      rGrad.addColorStop(0.33, "#fde047");
-      rGrad.addColorStop(0.66, "#34d399");
-      rGrad.addColorStop(1, "#38bdf8");
-      ctx.fillStyle = rGrad;
-      drawStyledText(ctx, `DX RATING  ${data.user.rating}`, baseW / 2, 498, strokeColor, strokeW + 2);
-
-      ctx.font = `800 32px ${fonts.num}`;
-      ctx.fillStyle = textColor;
-      drawStyledText(
-        ctx,
-        `OLD B35: ${data.user.b35Sum}   |   NEW B15: ${data.user.b15Sum}   |   ${data.generatedAt.slice(0, 10)}`,
-        baseW / 2,
-        612,
-        strokeColor,
-        strokeW,
-      );
-
-      ctx.font = `700 24px ${fonts.sans}`;
-      ctx.fillStyle = "#f1f5f9";
-      drawStyledText(
-        ctx,
-        `Powered by maimai Score Hub  &  ${manifest.name}`,
-        baseW / 2,
-        742,
-        strokeColor,
-        4,
-      );
-    } else {
-      ctx.font = `800 30px ${fonts.num}`;
-      ctx.fillStyle = kind === "op" ? "#38bdf8" : "#ff87a3";
-      drawStyledText(
-        ctx,
-        kind === "op" ? "MAIMAI DX  ·  BEST 50" : "THANKS FOR WATCHING",
-        baseW / 2,
-        200,
-        strokeColor,
-        strokeW,
-      );
-
-      ctx.font = `900 66px ${fonts.sans}`;
-      ctx.fillStyle = textColor;
-      drawTruncatedText(ctx, slide.title || data.user.displayName, baseW / 2, 266, 1340, strokeColor, strokeW + 2);
-
-      if (slide.subtitle) {
-        ctx.font = `800 36px ${fonts.sans}`;
-        ctx.fillStyle = "#fde047";
-        drawTruncatedText(ctx, slide.subtitle, baseW / 2, 362, 1300, strokeColor, strokeW);
-      }
-
-      if (slide.body) {
-        ctx.font = `700 ${bodyFs}px ${fonts.sans}`;
-        ctx.fillStyle = textColor;
-        const lines = wrapTextLines(ctx, slide.body, 1280, 6);
-        const startY = slide.subtitle ? 436 : 386;
-        const lh = Math.round(bodyFs + 14);
-        lines.forEach((line, i) => {
-          drawStyledText(ctx, line, baseW / 2, startY + i * lh, strokeColor, strokeW);
-        });
-      }
-
-      ctx.font = `700 26px ${fonts.num}`;
-      ctx.fillStyle = "#f8fafc";
-      drawStyledText(
-        ctx,
-        `${data.user.displayName}  ·  Rating ${data.user.rating}  (B35 ${data.user.b35Sum} + B15 ${data.user.b15Sum})`,
-        baseW / 2,
-        806,
-        strokeColor,
-        4,
-      );
-    }
-    ctx.restore();
-
-    if (isDrawableReady(assets?.overlayImage)) {
-      ctx.save();
-      ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
-      ctx.restore();
-    }
-
-    ctx.restore();
-    return;
-  }
-
-  // Classic OP/ED slide mode (custom third-party skins)
-  const cardBg = colors.cardBg || "rgba(15, 23, 42, 0.78)";
-  const cardBorder = colors.cardBorder || "rgba(255, 255, 255, 0.14)";
-
-  if (manifest.background.mode === "image" && isDrawableReady(assets?.bgImage)) {
-    ctx.save();
-    ctx.globalAlpha = 0.5;
-    drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
-    ctx.restore();
-  }
-
-  if (covers && covers.size > 0) {
-    const allEntries = [...data.b15, ...data.b35];
-    const cols = 10;
-    const rows = 5;
-    const cellW = Math.ceil(baseW / cols);
-    const cellH = Math.ceil(baseH / rows);
-
-    ctx.save();
-    ctx.globalAlpha = 0.28;
-    for (let i = 0; i < Math.min(50, allEntries.length); i++) {
-      const img = covers.get(allEntries[i].lxnsMusicId);
-      if (!isDrawableReady(img)) continue;
-      const { w, h } = getImageSize(img);
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const s = Math.max(cellW / w, cellH / h);
-      const dw = w * s;
-      const dh = h * s;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(col * cellW, row * cellH, cellW, cellH);
-      ctx.clip();
-      ctx.drawImage(img, col * cellW + (cellW - dw) / 2, row * cellH + (cellH - dh) / 2, dw, dh);
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  const rad = ctx.createRadialGradient(
-    baseW / 2,
-    baseH / 2,
-    baseH * 0.1,
-    baseW / 2,
-    baseH / 2,
-    baseW * 0.65,
-  );
-  rad.addColorStop(0, "rgba(8, 12, 23, 0.72)");
-  rad.addColorStop(1, "rgba(8, 12, 23, 0.94)");
-  ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, baseW, baseH);
-
-  const boxW = 1180;
-  const boxH = 560;
-  const boxX = Math.round((baseW - boxW) / 2);
-  const boxY = Math.round((baseH - boxH) / 2);
-
-  ctx.save();
-  roundRectPath(ctx, boxX, boxY, boxW, boxH, 32);
-  if (isDrawableReady(assets?.cardBgImage)) {
-    ctx.save();
-    ctx.clip();
-    ctx.drawImage(assets.cardBgImage, boxX, boxY, boxW, boxH);
-    ctx.restore();
   } else {
-    ctx.fillStyle = cardBg;
-    ctx.fill();
+    if (manifest.background.mode === "image" && isDrawableReady(assets?.bgImage)) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
+      ctx.restore();
+    }
+    if (covers && covers.size > 0) {
+      const allEntries = [...data.b15, ...data.b35];
+      const cols = 10;
+      const rows = 5;
+      const cellW = Math.ceil(baseW / cols);
+      const cellH = Math.ceil(baseH / rows);
+      ctx.save();
+      ctx.globalAlpha = 0.25;
+      for (let i = 0; i < Math.min(50, allEntries.length); i++) {
+        const img = covers.get(allEntries[i].lxnsMusicId);
+        if (!isDrawableReady(img)) continue;
+        const { w, h } = getImageSize(img);
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const s = Math.max(cellW / w, cellH / h);
+        const dw = w * s;
+        const dh = h * s;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(col * cellW, row * cellH, cellW, cellH);
+        ctx.clip();
+        ctx.drawImage(img, col * cellW + (cellW - dw) / 2, row * cellH + (cellH - dh) / 2, dw, dh);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+    const rad = ctx.createRadialGradient(
+      baseW / 2,
+      baseH / 2,
+      baseH * 0.1,
+      baseW / 2,
+      baseH / 2,
+      baseW * 0.65,
+    );
+    rad.addColorStop(0, "rgba(8, 12, 23, 0.58)");
+    rad.addColorStop(1, "rgba(8, 12, 23, 0.88)");
+    ctx.fillStyle = rad;
+    ctx.fillRect(0, 0, baseW, baseH);
   }
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = cardBorder;
-  ctx.stroke();
 
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
+  // 2. Render user-authored SlideTextBlock[] vertically centered as a group
+  if (slide) {
+    const blocks: SlideTextBlock[] = normalizeSlideBlocks(slide);
+    // Keep text inside the framed board on maigen intro backgrounds (x≈175..1745) or 120px safe padding on full-bleed skins
+    const marginX = hasFramedIntroBg ? 220 : 120;
+    const maxW = Math.max(200, baseW - marginX * 2);
 
-  if (!slide) {
-    ctx.font = `700 28px ${fonts.num}`;
-    ctx.fillStyle = colors.b15Accent;
-    ctx.fillText("MAIMAI DX  ·  BEST 50 SHOWCASE", baseW / 2, boxY + 52);
-
-    ctx.font = `800 76px ${fonts.sans}`;
-    ctx.fillStyle = colors.title;
-    drawTruncatedText(ctx, data.user.displayName, baseW / 2, boxY + 110, boxW - 120);
-
-    if (data.user.title) {
-      ctx.font = `500 26px ${fonts.sans}`;
-      ctx.fillStyle = colors.rating || "#fbbf24";
-      drawTruncatedText(ctx, `「${data.user.title}」`, baseW / 2, boxY + 210, boxW - 120);
+    interface MeasuredBlock {
+      block: SlideTextBlock;
+      fontSize: number;
+      weight: number;
+      align: "left" | "center" | "right";
+      color: string;
+      strokeColor: string;
+      strokeWidth: number;
+      lineHeight: number;
+      gapAfter: number;
+      lines: string[];
     }
 
-    const rText = `DX RATING  ${data.user.rating}`;
-    ctx.font = `900 58px ${fonts.num}`;
-    const rGrad = ctx.createLinearGradient(baseW / 2 - 260, 0, baseW / 2 + 260, 0);
-    rGrad.addColorStop(0, "#f472b6");
-    rGrad.addColorStop(0.33, "#fbbf24");
-    rGrad.addColorStop(0.66, "#34d399");
-    rGrad.addColorStop(1, "#38bdf8");
-    ctx.fillStyle = rGrad;
-    ctx.fillText(rText, baseW / 2, boxY + 276);
+    const measuredBlocks: MeasuredBlock[] = [];
+    for (const block of blocks) {
+      if (!block.text || !block.text.replace(/\s+/g, "")) continue;
+      const fontSize = Math.max(12, Math.min(200, Number(block.fontSize) || 48));
+      const weight = block.bold === false ? 400 : 800;
+      const align =
+        block.align === "left" || block.align === "right" || block.align === "center"
+          ? block.align
+          : "center";
+      const color = block.color || "#ffffff";
+      const strokeWidth =
+        typeof block.strokeWidth === "number" && Number.isFinite(block.strokeWidth) && block.strokeWidth > 0
+          ? block.strokeWidth
+          : 0;
+      const strokeColor = block.strokeColor || "#0f172a";
+      const lineHeight = fontSize * 1.32;
+      const gapAfter = Math.max(20, fontSize * 0.45);
 
-    ctx.font = `600 26px ${fonts.num}`;
-    ctx.fillStyle = colors.subText;
-    ctx.fillText(
-      `OLD B35: ${data.user.b35Sum}   |   NEW B15: ${data.user.b15Sum}   |   ${data.generatedAt.slice(0, 10)}`,
-      baseW / 2,
-      boxY + 372,
-    );
+      ctx.font = `${weight} ${fontSize}px ${fonts.sans}`;
+      const lines = wrapSlideParagraphs(ctx, block.text, maxW);
+      if (lines.length === 0) continue;
 
-    ctx.font = `500 20px ${fonts.sans}`;
-    ctx.fillStyle = colors.mutedText;
-    ctx.fillText(
-      "Powered by maimai Score Hub  &  @lxns-network/maimai-chart-engine",
-      baseW / 2,
-      boxY + 456,
-    );
-  } else {
-    ctx.font = `700 24px ${fonts.num}`;
-    ctx.fillStyle = kind === "op" ? colors.b15Accent : colors.b35Accent;
-    ctx.fillText(kind === "op" ? "MAIMAI DX  ·  BEST 50" : "THANKS FOR WATCHING", baseW / 2, boxY + 48);
-
-    ctx.font = `800 62px ${fonts.sans}`;
-    ctx.fillStyle = colors.title;
-    drawTruncatedText(ctx, slide.title || data.user.displayName, baseW / 2, boxY + 108, boxW - 120);
-
-    if (slide.subtitle) {
-      ctx.font = `600 30px ${fonts.sans}`;
-      ctx.fillStyle = colors.rating || "#fbbf24";
-      drawTruncatedText(ctx, slide.subtitle, baseW / 2, boxY + 196, boxW - 120);
-    }
-
-    if (slide.body) {
-      ctx.font = `500 28px ${fonts.sans}`;
-      ctx.fillStyle = colors.subText;
-      const lines = wrapTextLines(ctx, slide.body, boxW - 160, 6);
-      const startY = boxY + (slide.subtitle ? 266 : 220);
-      lines.forEach((line, i) => {
-        ctx.fillText(line, baseW / 2, startY + i * 40);
+      measuredBlocks.push({
+        block,
+        fontSize,
+        weight,
+        align,
+        color,
+        strokeColor,
+        strokeWidth,
+        lineHeight,
+        gapAfter,
+        lines,
       });
     }
 
-    ctx.font = `500 20px ${fonts.num}`;
-    ctx.fillStyle = colors.mutedText;
-    ctx.fillText(
-      `${data.user.displayName}  ·  Rating ${data.user.rating}  (B35 ${data.user.b35Sum} + B15 ${data.user.b15Sum})`,
-      baseW / 2,
-      boxY + boxH - 56,
-    );
+    if (measuredBlocks.length > 0) {
+      let totalHeight = 0;
+      measuredBlocks.forEach((mb, idx) => {
+        totalHeight += mb.lines.length * mb.lineHeight;
+        if (idx < measuredBlocks.length - 1) {
+          totalHeight += mb.gapAfter;
+        }
+      });
+
+      const safeTop = hasFramedIntroBg ? 150 : 72;
+      let curY = Math.max(safeTop, Math.round((baseH - totalHeight) / 2));
+
+      ctx.save();
+      ctx.textBaseline = "top";
+      for (let bi = 0; bi < measuredBlocks.length; bi++) {
+        const mb = measuredBlocks[bi];
+        ctx.font = `${mb.weight} ${mb.fontSize}px ${fonts.sans}`;
+        ctx.textAlign = mb.align;
+        ctx.fillStyle = mb.color;
+        const drawX =
+          mb.align === "left" ? marginX : mb.align === "right" ? baseW - marginX : baseW / 2;
+        const textOffsetY = (mb.lineHeight - mb.fontSize) / 2;
+
+        for (const line of mb.lines) {
+          if (line) {
+            const drawY = curY + textOffsetY;
+            if (mb.strokeWidth > 0 && mb.strokeColor) {
+              ctx.lineJoin = "round";
+              ctx.lineWidth = mb.strokeWidth;
+              ctx.strokeStyle = mb.strokeColor;
+              ctx.strokeText(line, drawX, drawY);
+            }
+            ctx.fillText(line, drawX, drawY);
+          }
+          curY += mb.lineHeight;
+        }
+
+        if (bi < measuredBlocks.length - 1) {
+          curY += mb.gapAfter;
+        }
+      }
+      ctx.restore();
+    }
   }
-  ctx.restore();
 
   if (isDrawableReady(assets?.overlayImage)) {
     ctx.save();

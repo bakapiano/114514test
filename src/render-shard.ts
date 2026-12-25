@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { cpus } from "node:os";
 import { join, resolve } from "node:path";
 import { loadB50Data, parseArgs } from "./load-b50";
@@ -60,6 +60,7 @@ async function main() {
   const allItems = buildPlaybackOrder(data);
   const myItems = allItems.filter((_, idx) => idx % totalShards === shardIndex);
   const outDir = resolve(process.cwd(), args["out-dir"] || "out/clips");
+  await mkdir(outDir, { recursive: true });
 
   const defaultConcurrency = Math.min(2, Math.max(1, Math.floor(cpus().length / 2)));
   const concurrency = Math.max(1, Math.min(4, Number(args.concurrency || defaultConcurrency)));

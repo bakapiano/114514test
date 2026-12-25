@@ -1,17 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AudioLines,
   Loader2,
   Pause,
   Play,
   RotateCcw,
   Sparkles,
-  Square,
-  Video,
-  Volume2,
-  VolumeX,
 } from "lucide-react";
 import {
-  ANSWER_SOUND_BASE_OFFSET_MS,
   AudioManager,
   MainRenderer,
   TimingTimeline,
@@ -24,14 +20,15 @@ import {
 import {
   chartMsToMusicSec,
   computeDensityProfile,
-  getLeadInMs,
   musicSecToChartMs,
   selectHighlightWindow,
   type DensityProfile,
 } from "@shared-highlight";
 import type { B50Data, B50Entry, SlideCardConfig } from "@shared-types";
 import {
+  computeActiveButtonLeds,
   getSkinStageMetrics,
+  renderCabinetButtonLeds,
   renderClipBackdrop,
   renderClipForeground,
   renderSlideFrame,
@@ -48,7 +45,6 @@ import {
   loadCoverImageCached,
   loadMusicAudioBuffer,
   loadSimaiCached,
-  pickRecorderMimeType,
   resetSharedAudioManager,
   updateSharedAudioManagerVolume,
   warmHitSoundHttpCache,
@@ -88,12 +84,22 @@ export interface StagePreviewProps {
   skinVersion: number;
   compact?: boolean;
   onChangeClipStart: (sec: number | undefined) => void;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 const CANVAS_W = 1280;
 const CANVAS_H = 720;
 
-export function StagePreview({
+function formatTimecode(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${String(mins).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${tenths}`;
+}
+
+export const StagePreview = memo(function StagePreview({
   adapter,
   data,
   activeEntry,
@@ -105,6 +111,7 @@ export function StagePreview({
   skinVersion,
   compact = false,
   onChangeClipStart,
+  onPlayingChange,
 }: StagePreviewProps) {
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -121,10 +128,13 @@ export function StagePreview({
 
   const [chart, setChart] = useState<Chart | null>(null);
   const [density, setDensity] = useState<DensityProfile | null>(null);
-  const [statusText, setStatusText] = useState<string>("");
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [sfxEnabled, setSfxEnabled] = useState(true);
+  const sfxEnabled = true;
+
+  useEffect(() => {
+    onPlayingChange?.(isPlaying);
+  }, [isPlaying, onPlayingChange]);
   const [playOffsetSec, setPlayOffsetSec] = useState(0);
   const [coverVersion, setCoverVersion] = useState(0);
 
@@ -140,12 +150,6 @@ export function StagePreview({
   const liveChartMsRef = useRef(0);
   const liveMusicTimeRef = useRef(0);
   const clockSourceRef = useRef<"webaudio" | "raf">("raf");
-
-  // Pure-frontend single-clip MediaRecorder state
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordPct, setRecordPct] = useState(0);
-  const [recordNotice, setRecordNotice] = useState("");
-  const cancelRecordRef = useRef<(() => void) | null>(null);
 
   const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
   const musicOffsetMsRef = useRef(musicOffsetMs);
@@ -203,7 +207,6 @@ export function StagePreview({
 
   useEffect(() => {
     return () => {
-      cancelRecordRef.current?.();
       cancelAnimationFrame(dragPreviewRafRef.current);
       stopPlaybackSync();
     };
@@ -221,12 +224,10 @@ export function StagePreview({
     if (!activeEntry || previewSlide) {
       setChart(null);
       setDensity(null);
-      setStatusText("");
       return;
     }
 
     let cancelled = false;
-    setStatusText("加载谱面与音频中...");
 
     // Background fetch & decode AudioBuffer immediately so first Play click starts in <5ms!
     void loadMusicAudioBuffer(activeEntry.lxnsMusicId);
@@ -243,7 +244,6 @@ export function StagePreview({
       if (!simaiText) {
         setChart(null);
         setDensity(null);
-        setStatusText("暂无在线谱面（曲绘降级渲染）");
         return;
       }
       try {
@@ -252,11 +252,9 @@ export function StagePreview({
         setChart(parsed);
         setDensity(computeDensityProfile(parsed, 1.0, musicOffsetMsRef.current));
         preparedEventsRef.current = prepareAudioEvents(parsed.notes);
-        setStatusText(`${parsed.notes.length} notes / BPM ${parsed.bpm}`);
-      } catch (err) {
+      } catch {
         setChart(null);
         setDensity(null);
-        setStatusText(`谱面解析失败: ${(err as Error).message}`);
       }
     });
 
@@ -273,44 +271,53 @@ export function StagePreview({
     stopPlaybackSync,
   ]);
 
-  // 2. Rebuild cached static backdrop canvas (visual-only — NEVER touches audio!)
-  useEffect(() => {
-    if (!bgCanvasRef.current) {
-      bgCanvasRef.current = document.createElement("canvas");
-      bgCanvasRef.current.width = CANVAS_W;
-      bgCanvasRef.current.height = CANVAS_H;
-    }
-    const bgCtx = bgCanvasRef.current.getContext("2d");
-    if (!bgCtx) return;
+  const lastChartSizeRef = useRef<number>(0);
+  const staticRedrawRafRef = useRef<number>(0);
+  const [backdropVersion, setBackdropVersion] = useState(0);
 
-    if (previewSlide) {
-      renderSlideFrame(bgCtx, {
-        data,
+  // 2. Rebuild cached static backdrop canvas coalesced onto rAF (visual-only — NEVER blocks typing or touches audio!)
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      if (!bgCanvasRef.current) {
+        bgCanvasRef.current = document.createElement("canvas");
+        bgCanvasRef.current.width = CANVAS_W;
+        bgCanvasRef.current.height = CANVAS_H;
+      }
+      const bgCtx = bgCanvasRef.current.getContext("2d");
+      if (!bgCtx) return;
+
+      if (previewSlide) {
+        renderSlideFrame(bgCtx, {
+          data,
+          width: CANVAS_W,
+          height: CANVAS_H,
+          manifest: skinManifest,
+          assets: skinAssets,
+          slide: previewSlide.slide,
+          kind: previewSlide.kind,
+        });
+        const mainCtx = mainCanvasRef.current?.getContext("2d");
+        if (mainCtx) mainCtx.drawImage(bgCanvasRef.current, 0, 0);
+        setBackdropVersion((v) => v + 1);
+        return;
+      }
+
+      if (!activeEntry) return;
+      renderClipBackdrop(bgCtx, {
+        entry: activeEntry,
+        user: data.user,
+        orderIndex,
+        totalCount: totalVisible,
+        coverImg: coverImgRef.current,
         width: CANVAS_W,
         height: CANVAS_H,
         manifest: skinManifest,
         assets: skinAssets,
-        slide: previewSlide.slide,
-        kind: previewSlide.kind,
+        theme: data.theme,
       });
-      const mainCtx = mainCanvasRef.current?.getContext("2d");
-      if (mainCtx) mainCtx.drawImage(bgCanvasRef.current, 0, 0);
-      return;
-    }
-
-    if (!activeEntry) return;
-    renderClipBackdrop(bgCtx, {
-      entry: activeEntry,
-      user: data.user,
-      orderIndex,
-      totalCount: totalVisible,
-      coverImg: coverImgRef.current,
-      width: CANVAS_W,
-      height: CANVAS_H,
-      manifest: skinManifest,
-      assets: skinAssets,
-      theme: data.theme,
+      setBackdropVersion((v) => v + 1);
     });
+    return () => cancelAnimationFrame(rafId);
   }, [
     data,
     activeEntry,
@@ -323,10 +330,21 @@ export function StagePreview({
     skinVersion,
   ]);
 
-  // 3. Configure MainRenderer & warm sprite caches (visual-only — NEVER touches audio!)
+  // 3. Configure MainRenderer & warm sprite caches ONLY when renderer-relevant primitives change (NEVER on text edits!)
+  const activeSection = activeEntry?.section;
+  const activeHiSpeed = activeEntry?.hiSpeed;
+  const isSlidePreviewMode = Boolean(previewSlide);
+  const globalHiSpeed = data.settings.hiSpeed;
+  const mirrorMode = data.settings.mirrorMode ?? "none";
+  const pinkSlideStart = data.settings.pinkSlideStart ?? false;
+  const highlightExNotes = data.settings.highlightExNotes ?? true;
+  const showFireworks = data.settings.showFireworks ?? true;
+  const showHitEffect = data.settings.showHitEffect ?? true;
+  const themePreset = data.theme?.preset;
+
   useEffect(() => {
-    if (!activeEntry || previewSlide) return;
-    const m = getSkinStageMetrics(skinManifest, CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
+    if (!activeSection || isSlidePreviewMode) return;
+    const m = getSkinStageMetrics(skinManifest, CANVAS_W, CANVAS_H, activeSection, data.theme);
     if (!chartCanvasRef.current) {
       chartCanvasRef.current = document.createElement("canvas");
     }
@@ -336,22 +354,39 @@ export function StagePreview({
         sensorImagePath: sensorUrl,
         showStatistics: false,
       });
+      lastChartSizeRef.current = 0;
     }
     const r = rendererRef.current;
-    r.resizeToSize(m.chartSize, 1);
-    r.setHiSpeed(activeEntry.hiSpeed ?? data.settings.hiSpeed);
+    if (lastChartSizeRef.current !== m.chartSize) {
+      r.resizeToSize(m.chartSize, 1);
+      lastChartSizeRef.current = m.chartSize;
+    }
+    r.setHiSpeed(activeHiSpeed ?? globalHiSpeed);
     r.setAlwaysKeepHiSpeed(false);
     r.setSlideDelay(0);
     r.setPlaybackSpeed(1);
     r.setSlideRotation(true);
-    r.setMirrorMode(data.settings.mirrorMode ?? "none");
+    r.setMirrorMode(mirrorMode);
     r.setJudgmentLineDesign("sensor");
-    r.setPinkSlideStart(data.settings.pinkSlideStart ?? false);
-    r.setHighlightExNotes(data.settings.highlightExNotes ?? true);
+    r.setPinkSlideStart(pinkSlideStart);
+    r.setHighlightExNotes(highlightExNotes);
     r.setNormalColorBreakSlide(false);
-    r.setShowFireworks(data.settings.showFireworks ?? true);
-    r.setShowHitEffect(data.settings.showHitEffect ?? true);
-  }, [activeEntry, previewSlide, data.settings, data.theme, skinManifest, skinVersion]);
+    r.setShowFireworks(showFireworks);
+    r.setShowHitEffect(showHitEffect);
+  }, [
+    activeSection,
+    activeHiSpeed,
+    isSlidePreviewMode,
+    globalHiSpeed,
+    mirrorMode,
+    pinkSlideStart,
+    highlightExNotes,
+    showFireworks,
+    showHitEffect,
+    themePreset,
+    skinManifest,
+    skinVersion,
+  ]);
 
   // Helper: draw one preview frame at `offsetSec` inside clip
   const drawFrameAt = useCallback(
@@ -395,6 +430,13 @@ export function StagePreview({
         mainCtx.clip();
         mainCtx.drawImage(chartCanvasRef.current, m.chartX, m.chartY, m.chartSize, m.chartSize);
         mainCtx.restore();
+
+        renderCabinetButtonLeds(
+          mainCtx,
+          m,
+          skinManifest,
+          computeActiveButtonLeds(chart, chartMs, data.settings.mirrorMode),
+        );
       }
 
       const progress = Math.max(0, Math.min(1, offsetSec / Math.max(0.1, clipDurationSec)));
@@ -415,6 +457,7 @@ export function StagePreview({
       skinManifest,
       skinAssets,
       data.theme,
+      data.settings.mirrorMode,
       chart,
       timeline,
       clipWindow?.startChartMs,
@@ -426,12 +469,34 @@ export function StagePreview({
   const drawFrameAtRef = useRef(drawFrameAt);
   drawFrameAtRef.current = drawFrameAt;
 
-  // Re-draw static preview frame when paused / dragging & not recording (also warms MainRenderer on chart load)
+  // Re-draw static preview frame coalesced on rAF ONLY when visual inputs change (never blocks typing!)
   useEffect(() => {
-    if (!isPlaying && !isRecording) {
+    if (isPlaying) return;
+    cancelAnimationFrame(staticRedrawRafRef.current);
+    staticRedrawRafRef.current = requestAnimationFrame(() => {
       drawFrameAtRef.current(dragStartSec !== null ? 0 : playOffsetSec);
-    }
-  });
+    });
+    return () => cancelAnimationFrame(staticRedrawRafRef.current);
+  }, [
+    isPlaying,
+    dragStartSec,
+    playOffsetSec,
+    backdropVersion,
+    chart,
+    timeline,
+    clipWindow?.startChartMs,
+    clipDurationSec,
+    skinManifest,
+    skinAssets,
+    skinVersion,
+    activeHiSpeed,
+    globalHiSpeed,
+    mirrorMode,
+    pinkSlideStart,
+    highlightExNotes,
+    showFireworks,
+    showHitEffect,
+  ]);
 
   // Expose debug telemetry for Playwright E2E verification
   useEffect(() => {
@@ -459,7 +524,6 @@ export function StagePreview({
   useEffect(() => {
     if (
       !isPlaying ||
-      isRecording ||
       dragStartSec !== null ||
       !activeEntry ||
       !clipWindow ||
@@ -616,7 +680,6 @@ export function StagePreview({
     };
   }, [
     isPlaying,
-    isRecording,
     dragStartSec,
     activeEntry?.lxnsChartId,
     activeEntry?.lxnsMusicId,
@@ -656,7 +719,6 @@ export function StagePreview({
   );
 
   const handleWaveformPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isRecording) return;
     const sec = computeSecFromClientX(e.clientX);
     if (sec === null) return;
 
@@ -676,7 +738,7 @@ export function StagePreview({
   };
 
   const handleWaveformPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDraggingRef.current || isRecording) return;
+    if (!isDraggingRef.current) return;
     const sec = computeSecFromClientX(e.clientX);
     if (sec === null || sec === dragStartSecRef.current) return;
     dragStartSecRef.current = sec;
@@ -711,206 +773,6 @@ export function StagePreview({
     }
   };
 
-  // Pure-frontend single-clip MediaRecorder export (uses Web Audio AudioBufferSourceNode directly!)
-  const handleBrowserRecordClip = async () => {
-    const canvas = mainCanvasRef.current;
-    if (!canvas || !activeEntry || !clipWindow || isRecording) return;
-
-    let mimeChoice: { mimeType: string; ext: string };
-    try {
-      mimeChoice = pickRecorderMimeType();
-    } catch (err) {
-      setRecordNotice((err as Error).message);
-      return;
-    }
-
-    stopPlaybackSync();
-    setIsPlaying(false);
-    setIsRecording(true);
-    setRecordPct(0);
-    setRecordNotice("准备浏览器录制...");
-
-    let cancelled = false;
-    let rafId = 0;
-    let recorder: MediaRecorder | null = null;
-    let recAudioCtx: AudioContext | null = null;
-    let recSource: AudioBufferSourceNode | null = null;
-    let recAudioMgr: AudioManager | null = null;
-
-    const cleanup = () => {
-      cancelAnimationFrame(rafId);
-      try {
-        recSource?.stop();
-      } catch {
-        // ignore
-      }
-      recAudioMgr?.reset(undefined, true);
-      if (recAudioCtx) {
-        void recAudioCtx.close().catch(() => {});
-      }
-      cancelRecordRef.current = null;
-      setIsRecording(false);
-    };
-
-    cancelRecordRef.current = () => {
-      cancelled = true;
-      if (recorder && recorder.state !== "inactive") {
-        try {
-          recorder.stop();
-        } catch {
-          // ignore
-        }
-      }
-      cleanup();
-      setRecordNotice("已取消录制");
-    };
-
-    try {
-      const videoStream = canvas.captureStream(30);
-      const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
-
-      const musicStartSec = chartMsToMusicSec(
-        clipWindow.startChartMs,
-        clipWindow.leadInMs,
-        clipWindow.firstMs,
-        clipWindow.musicOffsetMs,
-      );
-      const startChartMs = clipWindow.startChartMs;
-
-      const audioBuffer = await loadMusicAudioBuffer(activeEntry.lxnsMusicId);
-      if (cancelled) return;
-
-      try {
-        recAudioCtx = new AudioContext();
-        if (recAudioCtx.state === "suspended") {
-          await recAudioCtx.resume().catch(() => {});
-        }
-        const dest = recAudioCtx.createMediaStreamDestination();
-
-        if (audioBuffer) {
-          // Re-create buffer on recording AudioContext cleanly
-          const cloned = recAudioCtx.createBuffer(
-            audioBuffer.numberOfChannels,
-            audioBuffer.length,
-            audioBuffer.sampleRate,
-          );
-          for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
-            cloned.copyToChannel(audioBuffer.getChannelData(ch), ch);
-          }
-          recSource = recAudioCtx.createBufferSource();
-          recSource.buffer = cloned;
-          const musicGain = recAudioCtx.createGain();
-          musicGain.gain.value = Math.max(0, Math.min(1, musicVolRef.current));
-          recSource.connect(musicGain);
-          musicGain.connect(dest);
-          musicGain.connect(recAudioCtx.destination);
-        }
-
-        if (sfxEnabled) {
-          recAudioMgr = new AudioManager({
-            audioContext: recAudioCtx,
-            outputNode: dest,
-            initialVolume: (sfxVolRef.current ?? 0.42) * 0.65,
-            initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
-          });
-          await recAudioMgr.init();
-          recAudioMgr.setEnabled(true);
-          recAudioMgr.setJudgeVolume((sfxVolRef.current ?? 0.42) * 0.9);
-          recAudioMgr.reset(startChartMs, true);
-        }
-
-        const audioTracks = dest.stream.getAudioTracks();
-        if (audioTracks.length > 0) {
-          tracks.push(audioTracks[0]);
-        }
-      } catch {
-        // video-only fallback
-      }
-
-      if (cancelled) return;
-
-      const combinedStream = new MediaStream(tracks);
-      const chunks: BlobPart[] = [];
-      recorder = new MediaRecorder(
-        combinedStream,
-        mimeChoice.mimeType
-          ? { mimeType: mimeChoice.mimeType, videoBitsPerSecond: 4_500_000 }
-          : { videoBitsPerSecond: 4_500_000 },
-      );
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const donePromise = new Promise<Blob>((resolve) => {
-        recorder!.onstop = () => {
-          resolve(new Blob(chunks, { type: mimeChoice.mimeType || "video/webm" }));
-        };
-      });
-
-      drawFrameAtRef.current(0);
-      recorder.start(250);
-      setRecordNotice(`正在录制 ${clipDurationSec}s 试看片段...`);
-
-      const recStartCtxTime = recAudioCtx ? recAudioCtx.currentTime + 0.025 : 0;
-      if (recSource && recAudioCtx) {
-        const when = musicStartSec < 0 ? recStartCtxTime + -musicStartSec : recStartCtxTime;
-        const off = musicStartSec < 0 ? 0 : Math.max(0, musicStartSec);
-        recSource.start(when, off);
-      }
-      const startWall = performance.now();
-
-      const tickRec = (now: number) => {
-        if (cancelled) return;
-        const offsetSec =
-          recAudioCtx && recSource
-            ? Math.max(0, getAudioContextOutputTime(recAudioCtx) - recStartCtxTime)
-            : (now - startWall) / 1000;
-
-        const clamped = Math.max(0, Math.min(clipDurationSec, offsetSec));
-        setPlayOffsetSec(clamped);
-        setRecordPct(Math.round((clamped / Math.max(0.1, clipDurationSec)) * 100));
-        drawFrameAtRef.current(clamped);
-
-        if (sfxEnabled && recAudioMgr && preparedEventsRef.current.length > 0) {
-          const outT = recAudioCtx ? getAudioContextOutputTime(recAudioCtx) : undefined;
-          recAudioMgr.schedule(preparedEventsRef.current, startChartMs + clamped * 1000, 1, 1500, outT);
-        }
-
-        if (offsetSec >= clipDurationSec) {
-          if (recorder && recorder.state !== "inactive") {
-            recorder.stop();
-          }
-          return;
-        }
-        rafId = requestAnimationFrame(tickRec);
-      };
-
-      rafId = requestAnimationFrame(tickRec);
-      const outBlob = await donePromise;
-      if (cancelled) return;
-
-      const url = URL.createObjectURL(outBlob);
-      const a = document.createElement("a");
-      const safeTitle = activeEntry.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
-      a.href = url;
-      a.download = `preview_${activeEntry.section}_${activeEntry.rank}_${safeTitle}.${mimeChoice.ext}`;
-      a.click();
-      URL.revokeObjectURL(url);
-
-      cleanup();
-      setRecordPct(100);
-      setRecordNotice(
-        `试看片段已导出 (${(outBlob.size / 1048576).toFixed(1)} MB, .${mimeChoice.ext})`,
-      );
-      window.setTimeout(() => setRecordNotice(""), 5000);
-    } catch (err) {
-      cleanup();
-      setRecordNotice(`浏览器录制失败: ${(err as Error).message}`);
-    }
-  };
-
-  const leadInInfo = chart ? `Lead-in ${(getLeadInMs(chart.bpm) / 1000).toFixed(2)}s` : "";
   const clipStartAudioSec =
     dragStartSec !== null
       ? dragStartSec
@@ -924,45 +786,143 @@ export function StagePreview({
       100,
   );
 
-  return (
-    <div
-      className={
-        compact
-          ? "flex flex-col gap-2 bg-card p-3 border-b border-border shrink-0"
-          : "flex flex-1 flex-col items-center justify-center gap-3.5 bg-background p-4 lg:p-5 min-w-0 min-h-0 overflow-y-auto"
-      }
-    >
-      {/* 16:9 Live Preview Canvas */}
-      <div
-        className={
-          compact
-            ? "relative w-full aspect-video rounded-lg overflow-hidden bg-black border border-border shadow-md"
-            : "relative w-full max-w-[960px] aspect-video rounded-xl overflow-hidden bg-black border border-[var(--border-strong)] shadow-2xl"
-        }
-      >
-        <canvas ref={mainCanvasRef} width={CANVAS_W} height={CANVAS_H} className="block w-full h-full" />
-        {statusText && !previewSlide && (
-          <div className="pointer-events-none absolute right-2.5 top-2.5 rounded-md border border-white/15 bg-black/75 px-2 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-xs">
-            {statusText}
+  const rulerTicks = useMemo(() => {
+    const count = 6;
+    const step = totalSec / count;
+    return Array.from({ length: count + 1 }, (_, i) => ({
+      pct: (i / count) * 100,
+      label: formatTimecode(i * step).slice(0, 5),
+    }));
+  }, [totalSec]);
+
+  if (compact) {
+    return (
+      <div className="flex flex-col gap-2 bg-card p-3 border-b border-border shrink-0">
+        <div className="relative flex w-full max-h-[42dvh] items-center justify-center rounded-md overflow-hidden bg-black border border-border">
+          <canvas
+            ref={mainCanvasRef}
+            width={CANVAS_W}
+            height={CANVAS_H}
+            className="block max-h-[42dvh] max-w-full aspect-video"
+          />
+        </div>
+
+        {activeEntry && !previewSlide && (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="min-w-[74px] justify-center"
+                  onClick={() => setIsPlaying((p) => !p)}
+                  data-testid="stage-play-btn"
+                >
+                  {isBuffering ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isPlaying ? (
+                    <Pause className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  {isPlaying ? "暂停" : "播放"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    stopPlaybackSync();
+                    setPlayOffsetSec(0);
+                    if (isPlaying) {
+                      setIsPlaying(false);
+                      window.setTimeout(() => setIsPlaying(true), 0);
+                    }
+                  }}
+                  title="回到片段开头"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+              <span
+                className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums"
+                data-testid="stage-time-readout"
+              >
+                {clipStartAudioSec.toFixed(1)}s → {(clipStartAudioSec + clipDurationSec).toFixed(1)}s
+              </span>
+            </div>
+
+            <div
+              ref={waveformRef}
+              data-testid="stage-waveform"
+              className="relative w-full h-11 rounded-md bg-background border border-border overflow-hidden cursor-ew-resize select-none touch-none"
+              onPointerDown={handleWaveformPointerDown}
+              onPointerMove={handleWaveformPointerMove}
+              onPointerUp={finishWaveformDrag}
+              onPointerCancel={finishWaveformDrag}
+            >
+              <div className="flex h-full w-full items-end gap-[1.5px] px-1.5 pt-2 pb-1">
+                {(density?.buckets ?? new Array(80).fill(1)).map((val, idx) => {
+                  const sec = idx * (density?.bucketSec ?? 1);
+                  const inClip = sec >= clipStartAudioSec && sec <= clipStartAudioSec + clipDurationSec;
+                  const hPct = density ? Math.max(8, Math.round((val / density.maxDensity) * 100)) : 20;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex-1 rounded-t-[2px] ${
+                        inClip ? "bg-sky-400" : "bg-[var(--track)] opacity-80"
+                      }`}
+                      style={{ height: `${hPct}%` }}
+                    />
+                  );
+                })}
+              </div>
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 bg-sky-400/15 border-l-2 border-r-2 border-sky-400"
+                style={{ left: `${winLeftPct}%`, width: `${winWidthPct}%` }}
+              />
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
+                style={{ left: `${playheadPct}%` }}
+              />
+            </div>
           </div>
         )}
       </div>
+    );
+  }
 
-      {/* Transport + Scrubbable Waveform (Web Audio synced) */}
-      {activeEntry && !previewSlide && (
-        <div
-          className={
-            compact
-              ? "flex flex-col gap-2"
-              : "w-full max-w-[960px] rounded-xl border border-border bg-card px-3.5 py-2.5 flex flex-col gap-2.5"
-          }
-        >
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
+  const isSongStage = Boolean(activeEntry && !previewSlide);
+
+  return (
+    <main
+      className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-background"
+      data-testid="nle-center-workspace"
+    >
+      {/* Top Pane: CapCut / NLE Video Monitor (+ Docked Transport Bar for songs only) */}
+      <section
+        className="flex flex-1 flex-col min-h-0 overflow-hidden"
+        data-testid="nle-monitor-pane"
+      >
+        <div className="flex flex-1 min-h-0 items-center justify-center overflow-hidden bg-zinc-100/80 dark:bg-[#0d0e11] p-3 lg:p-4">
+          <canvas
+            ref={mainCanvasRef}
+            width={CANVAS_W}
+            height={CANVAS_H}
+            className="max-h-full max-w-full aspect-video rounded-[4px] bg-black border border-black/15 dark:border-white/10 shadow-xl"
+          />
+        </div>
+
+        {/* Docked Monitor Transport Footer (songs only) */}
+        {isSongStage && (
+          <div
+            className="flex h-11 shrink-0 items-center justify-between gap-3 border-t border-border bg-card px-4"
+            data-testid="nle-transport-bar"
+          >
+            <div className="flex items-center gap-1.5 shrink-0">
               <Button
                 variant="default"
-                size={compact ? "sm" : "default"}
-                disabled={isRecording}
+                size="sm"
+                className="h-7 w-[74px] px-0 justify-center border border-transparent"
                 onClick={() => setIsPlaying((p) => !p)}
                 data-testid="stage-play-btn"
               >
@@ -973,19 +933,14 @@ export function StagePreview({
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                {isBuffering
-                  ? "缓冲中..."
-                  : isPlaying
-                    ? "暂停"
-                    : compact
-                      ? "播放"
-                      : `播放 ${clipDurationSec}s 片段`}
+                {isPlaying ? "暂停" : "播放"}
               </Button>
 
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={isRecording}
+                className="h-7 w-[74px] px-0 justify-center border border-border"
+                data-testid="stage-restart-btn"
                 onClick={() => {
                   stopPlaybackSync();
                   setPlayOffsetSec(0);
@@ -997,124 +952,125 @@ export function StagePreview({
                 title="回到片段开头"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                {!compact && "重播"}
+                重播
               </Button>
-
-              <Button
-                variant={sfxEnabled ? "secondary" : "ghost"}
-                size="sm"
-                disabled={isRecording}
-                onClick={() => setSfxEnabled((v) => !v)}
-                title="开关打击音预览"
-              >
-                {sfxEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                {!compact && (sfxEnabled ? "打击音 开" : "打击音 关")}
-              </Button>
-
-              {!compact &&
-                (!isRecording ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleBrowserRecordClip()}
-                    title="纯浏览器录制当前单曲试看片段（无需服务器或 FFmpeg）"
-                  >
-                    <Video className="h-3.5 w-3.5" />
-                    浏览器导出试看片段
-                  </Button>
-                ) : (
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onClick={() => cancelRecordRef.current?.()}
-                  >
-                    <Square className="h-3 w-3" />
-                    录制中 {recordPct}% (取消)
-                  </Button>
-                ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-1.5 font-mono text-xs tabular-nums shrink-0"
+              data-testid="nle-timecode"
+            >
+              <span className="font-semibold text-sky-500">
+                {formatTimecode(dragStartSec !== null ? 0 : playOffsetSec)}
+              </span>
+              <span className="text-muted-foreground/60">/</span>
+              <span className="text-muted-foreground">{formatTimecode(clipDurationSec)}</span>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Bottom Pane: Flush NLE Track & Waveform Area (songs only) */}
+      {isSongStage && activeEntry && (
+        <section
+          className="flex h-[156px] shrink-0 flex-col border-t border-border bg-background"
+          data-testid="nle-track-pane"
+        >
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-card/60 px-4">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                <AudioLines className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                谱面片段
+              </span>
               <span
-                className="rounded-md bg-secondary px-2 py-1 font-mono text-[11px] font-semibold text-foreground tabular-nums"
+                className="rounded-[4px] bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums"
                 data-testid="stage-time-readout"
               >
                 {clipStartAudioSec.toFixed(1)}s → {(clipStartAudioSec + clipDurationSec).toFixed(1)}s
-                {!compact && ` (${playOffsetSec.toFixed(1)}s / ${clipDurationSec}s)`}
               </span>
-              {!compact && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={isRecording || activeEntry.clipStartSec === undefined}
-                  onClick={() => {
-                    onChangeClipStart(undefined);
-                    setPlayOffsetSec(0);
-                  }}
-                  title="恢复按 Note 密度自动选择的高潮起点"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  自动高潮
-                </Button>
-              )}
             </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11px]"
+              disabled={activeEntry.clipStartSec === undefined}
+              onClick={() => {
+                onChangeClipStart(undefined);
+                setPlayOffsetSec(0);
+              }}
+              title="恢复按 Note 密度自动选择的裁剪起点"
+            >
+              <Sparkles className="h-3 w-3" />
+              自动裁剪
+            </Button>
           </div>
 
-          {recordNotice && (
-            <div className="text-[11px] font-medium text-sky-500">{recordNotice}</div>
-          )}
-
-          {/* Pointer-Captured Scrubbable Waveform */}
-          <div
-            ref={waveformRef}
-            data-testid="stage-waveform"
-            className={`relative w-full ${compact ? "h-11" : "h-14"} rounded-lg bg-background border border-border overflow-hidden cursor-ew-resize select-none touch-none`}
-            onPointerDown={handleWaveformPointerDown}
-            onPointerMove={handleWaveformPointerMove}
-            onPointerUp={finishWaveformDrag}
-            onPointerCancel={finishWaveformDrag}
-          >
-            <div className="flex h-full w-full items-end gap-[1.5px] px-1.5 pt-2 pb-1">
-              {(density?.buckets ?? new Array(80).fill(1)).map((val, idx) => {
-                const sec = idx * (density?.bucketSec ?? 1);
-                const inClip = sec >= clipStartAudioSec && sec <= clipStartAudioSec + clipDurationSec;
-                const hPct = density ? Math.max(8, Math.round((val / density.maxDensity) * 100)) : 20;
-                return (
-                  <div
-                    key={idx}
-                    className={`flex-1 rounded-t-[2px] ${
-                      inClip ? "bg-sky-400" : "bg-[var(--track)] opacity-80"
+          <div className="flex flex-1 min-h-0 flex-col justify-center bg-zinc-50/70 dark:bg-[#0f1014] px-4 py-2.5">
+            <div className="flex flex-col gap-1.5 h-full">
+              {/* Subtle NLE Time Ruler */}
+              <div className="relative h-3.5 shrink-0 select-none">
+                {rulerTicks.map((t, i) => (
+                  <span
+                    key={i}
+                    className={`absolute top-0 font-mono text-[10px] leading-none text-muted-foreground/70 tabular-nums ${
+                      i === 0
+                        ? "left-0"
+                        : i === rulerTicks.length - 1
+                          ? "right-0"
+                          : "-translate-x-1/2"
                     }`}
-                    style={{ height: `${hPct}%` }}
-                  />
-                );
-              })}
-            </div>
-            <div
-              className="pointer-events-none absolute top-0 bottom-0 bg-sky-400/15 border-l-2 border-r-2 border-sky-400"
-              style={{ left: `${winLeftPct}%`, width: `${winWidthPct}%` }}
-            />
-            <div
-              className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
-              style={{ left: `${playheadPct}%` }}
-            />
-          </div>
+                    style={
+                      i > 0 && i < rulerTicks.length - 1 ? { left: `${t.pct}%` } : undefined
+                    }
+                  >
+                    {t.label}
+                  </span>
+                ))}
+              </div>
 
-          {!compact && (
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>Web Audio 硬件时钟同步 / 拖动蓝色区间即时定位，切换皮肤不断音</span>
-              <span>
-                {dragStartSec !== null
-                  ? `拖动中 ${dragStartSec.toFixed(1)}s`
-                  : activeEntry.clipStartSec !== undefined
-                    ? "手动选段"
-                    : "自动高潮推荐"}
-                {leadInInfo ? ` / ${leadInInfo}` : ""}
-              </span>
+              {/* Flush Interactive Scrubbable Waveform Lane */}
+              <div
+                ref={waveformRef}
+                data-testid="stage-waveform"
+                className="relative flex-1 min-h-[68px] w-full rounded-[4px] bg-card border border-border overflow-hidden cursor-ew-resize select-none touch-none"
+                onPointerDown={handleWaveformPointerDown}
+                onPointerMove={handleWaveformPointerMove}
+                onPointerUp={finishWaveformDrag}
+                onPointerCancel={finishWaveformDrag}
+              >
+                <div className="flex h-full w-full items-end gap-[1.5px] px-1.5 pt-2.5 pb-1.5">
+                  {(density?.buckets ?? new Array(80).fill(1)).map((val, idx) => {
+                    const sec = idx * (density?.bucketSec ?? 1);
+                    const inClip =
+                      sec >= clipStartAudioSec && sec <= clipStartAudioSec + clipDurationSec;
+                    const hPct = density
+                      ? Math.max(8, Math.round((val / density.maxDensity) * 100))
+                      : 20;
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex-1 rounded-t-[2px] ${
+                          inClip ? "bg-sky-500 dark:bg-sky-400" : "bg-[var(--track)] opacity-75"
+                        }`}
+                        style={{ height: `${hPct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 bg-sky-500/15 border-l-2 border-r-2 border-sky-500 dark:border-sky-400"
+                  style={{ left: `${winLeftPct}%`, width: `${winWidthPct}%` }}
+                />
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
+                  style={{ left: `${playheadPct}%` }}
+                />
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        </section>
       )}
-    </div>
+    </main>
   );
-}
+});

@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   ExternalLink,
@@ -9,10 +12,16 @@ import {
   LogOut,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Square,
   UploadCloud,
 } from "lucide-react";
-import type { B50Data } from "@shared-types";
+import {
+  DEFAULT_SETTINGS,
+  type B50Data,
+  type B50RenderSettings,
+  type MirrorModeOption,
+} from "@shared-types";
 import {
   blobToBase64,
   type DesktopStatus,
@@ -20,7 +29,10 @@ import {
   type StudioAdapter,
 } from "../adapter";
 import {
+  GITHUB_APP_INSTALL_URL,
+  GITHUB_APP_SLUG,
   buildGitHubOAuthUrl,
+  checkAppInstallation,
   commitB50Json,
   ensureRepoFromTemplate,
   getGitHubUser,
@@ -28,6 +40,7 @@ import {
   listRecentRuns,
   listUserRepos,
   triggerWorkflowDispatch,
+  type AppInstallationStatus,
   type GitHubReleaseInfo,
   type GitHubRepoItem,
   type GitHubRunInfo,
@@ -37,6 +50,8 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Slider } from "./ui/slider";
+import { Switch } from "./ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 export const GH_TOKEN_STORAGE = "msh_b50_gh_token";
@@ -46,6 +61,12 @@ export const GH_OAUTH_OPEN_EXPORT_KEY = "msh_b50_open_export_after_oauth";
 
 const TEMPLATE_CREATE_URL =
   "https://github.com/new?template_name=maimai-b50-video-template&template_owner=bakapiano&name=my-maimai-b50-video&visibility=public";
+
+function buildTemplateCreateUrl(name: string, isPrivate: boolean): string {
+  const safeName = encodeURIComponent(name.trim() || "my-maimai-b50-video");
+  const visibility = isPrivate ? "private" : "public";
+  return `https://github.com/new?template_name=maimai-b50-video-template&template_owner=bakapiano&name=${safeName}&visibility=${visibility}`;
+}
 
 export interface CustomSkinZipHandle {
   name: string;
@@ -61,6 +82,8 @@ export function ExportModal({
   ghToken,
   ghUser,
   onSetGhAuth,
+  onUpdateSettings,
+  onOpenSequencePreview: _onOpenSequencePreview,
   onClose,
 }: {
   adapter: StudioAdapter;
@@ -69,10 +92,14 @@ export function ExportModal({
   ghToken: string;
   ghUser: GitHubUser | null;
   onSetGhAuth: (token: string, user: GitHubUser | null) => void;
+  onUpdateSettings?: (patch: Partial<B50RenderSettings>) => void;
+  onOpenSequencePreview?: () => void;
   onClose: () => void;
 }) {
   const isDesktop = adapter.kind === "desktop";
   const [tab, setTab] = useState<"local" | "github" | "manual">(isDesktop ? "local" : "github");
+  const [showAdvancedSpecs, setShowAdvancedSpecs] = useState(false);
+  const settings = { ...DEFAULT_SETTINGS, ...data.settings };
 
   useEffect(() => {
     if (isDesktop) setTab("local");
@@ -101,6 +128,8 @@ export function ExportModal({
   const [statusMsg, setStatusMsg] = useState("");
   const [runs, setRuns] = useState<GitHubRunInfo[]>([]);
   const [releases, setReleases] = useState<GitHubReleaseInfo[]>([]);
+  const [appInstall, setAppInstall] = useState<AppInstallationStatus | null>(null);
+  const [checkingInstall, setCheckingInstall] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -144,6 +173,108 @@ export function ExportModal({
       cancelled = true;
     };
   }, [ghToken]);
+
+  const runInstallationCheck = useCallback(
+    async (tok: string, owner: string, targetRepo: string, alsoRefreshRepos = false) => {
+      if (!tok || !owner) {
+        setAppInstall(null);
+        return;
+      }
+      setCheckingInstall(true);
+      try {
+        const [inst, fetchedRepos] = await Promise.all([
+          checkAppInstallation(tok, owner, targetRepo),
+          alsoRefreshRepos ? listUserRepos(tok) : Promise.resolve(null),
+        ]);
+        setAppInstall(inst);
+        if (fetchedRepos) {
+          setRepos(fetchedRepos);
+        }
+        // If user has authorized repos and current repoName isn't authorized yet, auto-pick a matching authorized repo once when no explicit saved repo matches
+        if (
+          inst.isAppToken &&
+          inst.installed &&
+          !inst.repoAuthorized &&
+          inst.authorizedRepos.length > 0 &&
+          !localStorage.getItem(GH_REPO_STORAGE)
+        ) {
+          const preferred =
+            inst.authorizedRepos.find(
+              (n) =>
+                n.toLowerCase() === "maimai-b50-video-template" ||
+                n.toLowerCase().includes("b50") ||
+                n.toLowerCase().includes("maimai"),
+            ) ?? inst.authorizedRepos[0];
+          if (preferred) setRepoName(preferred);
+        }
+      } finally {
+        setCheckingInstall(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!ghToken || !ghUser?.login) {
+      setAppInstall(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void runInstallationCheck(ghToken, ghUser.login, repoName.trim() || "my-maimai-b50-video");
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [ghToken, ghUser?.login, repoName, runInstallationCheck]);
+
+  const quickRepoChips = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (name: string) => {
+      const k = name.toLowerCase();
+      if (!name || seen.has(k)) return;
+      seen.add(k);
+      out.push(name);
+    };
+    for (const name of appInstall?.authorizedRepos ?? []) add(name);
+    for (const r of repos) {
+      if (
+        r.name.toLowerCase() === "maimai-b50-video-template" ||
+        r.name.toLowerCase().includes("b50") ||
+        r.name.toLowerCase().includes("maimai")
+      ) {
+        add(r.name);
+      }
+    }
+    if (out.length < 4) {
+      for (const r of repos) {
+        add(r.name);
+        if (out.length >= 6) break;
+      }
+    }
+    return out.slice(0, 6);
+  }, [appInstall?.authorizedRepos, repos]);
+
+  const appAuthNeedsAction = Boolean(
+    ghToken &&
+      ghUser &&
+      appInstall?.isAppToken &&
+      (!appInstall.installed ||
+        !appInstall.repoAuthorized ||
+        appInstall.permissions.actions !== "write"),
+  );
+
+  const appAuthReady = Boolean(
+    ghToken &&
+      ghUser &&
+      appInstall?.isAppToken &&
+      appInstall.installed &&
+      appInstall.repoAuthorized &&
+      appInstall.permissions.actions === "write",
+  );
 
   const downloadJson = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -266,6 +397,7 @@ export function ExportModal({
     setRepos([]);
     setRuns([]);
     setReleases([]);
+    setAppInstall(null);
     setStatusMsg("已断开 GitHub 登录");
   };
 
@@ -402,6 +534,217 @@ export function ExportModal({
             {statusMsg && (
               <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
                 {statusMsg}
+              </div>
+            )}
+
+            {tab !== "manual" && onUpdateSettings && (
+              <div
+                data-testid="export-render-specs"
+                className="space-y-3 rounded-lg border border-border bg-secondary/70 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    渲染规格
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="export-specs-advanced-toggle"
+                    onClick={() => setShowAdvancedSpecs((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                  >
+                    <span>{showAdvancedSpecs ? "收起高级选项" : "高级规格"}</span>
+                    {showAdvancedSpecs ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">分辨率</label>
+                    <Select
+                      value={settings.height <= 720 ? "720p" : "1080p"}
+                      disabled={localBusy || busy}
+                      onValueChange={(v) =>
+                        onUpdateSettings({
+                          width: v === "720p" ? 1280 : 1920,
+                          height: v === "720p" ? 720 : 1080,
+                        })
+                      }
+                    >
+                      <SelectTrigger className="h-7 text-[11px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1080p">1080p</SelectItem>
+                        <SelectItem value="720p">720p</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">帧率</label>
+                    <Select
+                      value={String(settings.fps)}
+                      disabled={localBusy || busy}
+                      onValueChange={(v) => onUpdateSettings({ fps: Number(v) })}
+                    >
+                      <SelectTrigger className="h-7 text-[11px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="60">60 fps</SelectItem>
+                        <SelectItem value="30">30 fps</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-muted-foreground">单曲时长</span>
+                      <span className="font-mono font-semibold text-foreground">
+                        {settings.clipDurationSec}s
+                      </span>
+                    </div>
+                    <div className="flex h-7 items-center">
+                      <Slider
+                        min={6}
+                        max={20}
+                        step={1}
+                        disabled={localBusy || busy}
+                        value={[settings.clipDurationSec]}
+                        onValueChange={([v]) => onUpdateSettings({ clipDurationSec: v })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-muted-foreground">note 流速</span>
+                      <span className="font-mono font-semibold text-foreground">
+                        {settings.hiSpeed}
+                      </span>
+                    </div>
+                    <div className="flex h-7 items-center">
+                      <Slider
+                        min={4}
+                        max={9.5}
+                        step={0.25}
+                        disabled={localBusy || busy}
+                        value={[settings.hiSpeed]}
+                        onValueChange={([v]) => onUpdateSettings({ hiSpeed: v })}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {showAdvancedSpecs && (
+                  <div className="space-y-2.5 border-t border-border pt-2.5">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">谱面镜像</label>
+                        <Select
+                          value={settings.mirrorMode ?? "none"}
+                          disabled={localBusy || busy}
+                          onValueChange={(v) =>
+                            onUpdateSettings({ mirrorMode: v as MirrorModeOption })
+                          }
+                        >
+                          <SelectTrigger className="h-7 text-[11px]">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">关闭（原谱）</SelectItem>
+                            <SelectItem value="horizontal">左右镜像</SelectItem>
+                            <SelectItem value="vertical">上下镜像</SelectItem>
+                            <SelectItem value="rotate180">旋转 180°</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-muted-foreground">音频偏移校准 (musicOffsetMs)</span>
+                          <span className="font-mono font-semibold text-foreground">
+                            {(settings.musicOffsetMs ?? 0) > 0
+                              ? `+${settings.musicOffsetMs}`
+                              : settings.musicOffsetMs ?? 0}
+                            ms
+                          </span>
+                        </div>
+                        <Slider
+                          min={-200}
+                          max={200}
+                          step={5}
+                          disabled={localBusy || busy}
+                          value={[settings.musicOffsetMs ?? 0]}
+                          onValueChange={([v]) => onUpdateSettings({ musicOffsetMs: v })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-muted-foreground">原曲音量</span>
+                          <span className="font-mono">{Math.round(settings.musicVolume * 100)}%</span>
+                        </div>
+                        <Slider
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          disabled={localBusy || busy}
+                          value={[settings.musicVolume]}
+                          onValueChange={([v]) => onUpdateSettings({ musicVolume: v })}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-muted-foreground">打击音</span>
+                          <span className="font-mono">{Math.round(settings.sfxVolume * 100)}%</span>
+                        </div>
+                        <Slider
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          disabled={localBusy || busy}
+                          value={[settings.sfxVolume]}
+                          onValueChange={([v]) => onUpdateSettings({ sfxVolume: v })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-[11px]">
+                        <span>Touch 烟花</span>
+                        <Switch
+                          checked={settings.showFireworks !== false}
+                          disabled={localBusy || busy}
+                          onCheckedChange={(v) => onUpdateSettings({ showFireworks: v })}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-[11px]">
+                        <span>打击光效</span>
+                        <Switch
+                          checked={settings.showHitEffect !== false}
+                          disabled={localBusy || busy}
+                          onCheckedChange={(v) => onUpdateSettings({ showHitEffect: v })}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-[11px]">
+                        <span>粉色星头</span>
+                        <Switch
+                          checked={Boolean(settings.pinkSlideStart)}
+                          disabled={localBusy || busy}
+                          onCheckedChange={(v) => onUpdateSettings({ pinkSlideStart: v })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -544,14 +887,20 @@ export function ExportModal({
               </div>
 
               {ghToken && ghUser ? (
-                <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2">
-                  <div className="flex items-center gap-2 text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary px-3 py-2">
+                  <div className="flex items-center gap-2 text-xs min-w-0">
                     {ghUser.avatar_url && (
-                      <img src={ghUser.avatar_url} alt="" className="h-6 w-6 rounded-full" />
+                      <img src={ghUser.avatar_url} alt="" className="h-6 w-6 rounded-full shrink-0" />
                     )}
-                    <span>
+                    <span className="truncate">
                       已登录 GitHub：<strong>@{ghUser.login}</strong>
                     </span>
+                    {appAuthReady && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0 text-[10px] font-medium leading-4 text-emerald-500">
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                        App 授权就绪
+                      </span>
+                    )}
                   </div>
                   <Button variant="ghost" size="sm" onClick={handleLogoutGitHub}>
                     <LogOut className="h-3 w-3" />
@@ -597,6 +946,79 @@ export function ExportModal({
                 </div>
               )}
 
+              {appAuthNeedsAction && ghUser && appInstall && (
+                <div
+                  data-testid="github-app-install-callout"
+                  className="space-y-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-foreground">
+                        需要完成 GitHub App ({GITHUB_APP_SLUG}) 仓库授权后才能触发云渲染
+                      </div>
+                      <ul className="space-y-0.5 text-[11px] text-muted-foreground">
+                        <li>
+                          {appInstall.installed ? "✓" : "✗"}{" "}
+                          {appInstall.installed
+                            ? "已安装 GitHub App"
+                            : "尚未安装 GitHub App 到你的账号"}
+                        </li>
+                        <li>
+                          {appInstall.repoAuthorized ? "✓" : "✗"}{" "}
+                          {appInstall.repoAuthorized
+                            ? `目标仓库 ${ghUser.login}/${repoName.trim() || "my-maimai-b50-video"} 已授权`
+                            : `目标仓库 ${ghUser.login}/${repoName.trim() || "my-maimai-b50-video"} 尚未勾选授权`}
+                        </li>
+                        <li>
+                          {appInstall.permissions.actions === "write" ? "✓" : "✗"}{" "}
+                          {appInstall.permissions.actions === "write"
+                            ? "Actions: Read and write 权限已开启"
+                            : "缺少 Actions: Read and write 权限（无法触发 workflow_dispatch）"}
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-accent"
+                      href={buildTemplateCreateUrl(repoName, isPrivate)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <Github className="h-3 w-3" />
+                      从模板新建仓库
+                      <ExternalLink className="h-2.5 w-2.5 text-muted-foreground" />
+                    </a>
+                    <a
+                      className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-500 px-2.5 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400"
+                      href={GITHUB_APP_INSTALL_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      安装 / 授权 GitHub App
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={checkingInstall}
+                      onClick={() =>
+                        void runInstallationCheck(
+                          ghToken,
+                          ghUser.login,
+                          repoName.trim() || "my-maimai-b50-video",
+                          true,
+                        )
+                      }
+                    >
+                      <RefreshCw className={`h-3 w-3 ${checkingInstall ? "animate-spin" : ""}`} />
+                      {checkingInstall ? "检测中..." : "重新检测授权"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-medium text-muted-foreground">目标渲染仓库</label>
@@ -625,6 +1047,34 @@ export function ExportModal({
                     onChange={(e) => setRepoName(e.target.value)}
                     placeholder="my-maimai-b50-video"
                   />
+                  {quickRepoChips.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      {quickRepoChips.map((chipName) => {
+                        const isAuth =
+                          appInstall?.isAppToken &&
+                          (appInstall.repositorySelection === "all" ||
+                            appInstall.authorizedRepos.some(
+                              (n) => n.toLowerCase() === chipName.toLowerCase(),
+                            ));
+                        const isActive = repoName.trim().toLowerCase() === chipName.toLowerCase();
+                        return (
+                          <button
+                            key={chipName}
+                            type="button"
+                            onClick={() => setRepoName(chipName)}
+                            className={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                              isActive
+                                ? "border-foreground bg-accent text-foreground font-semibold"
+                                : "border-border bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground"
+                            }`}
+                          >
+                            {isAuth && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+                            {chipName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -765,6 +1215,8 @@ export function ExportModal({
             </TabsContent>
           </div>
         </Tabs>
+
+        {/* Sequence preview trigger temporarily hidden (SequencePreviewModal & prop kept intact for future re-enable) */}
       </DialogContent>
     </Dialog>
   );

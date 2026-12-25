@@ -6,6 +6,9 @@ editor/dist/
 .env
 .env.local
 .env.*.local
+.env*.local
+cloudflare-r2-cache/.wrangler/
+cloudflare-r2-cache/node_modules/
 *.mp4
 *.pcm
 *.wav

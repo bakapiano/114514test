@@ -100,6 +100,92 @@ export interface SkinUploadResult {
   expiresAt?: string;
 }
 
+export interface CloudAuthUser {
+  sub: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string | null;
+}
+
+export interface CloudUserQuota {
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  maxConcurrent?: number;
+  activeCount: number;
+}
+
+export interface CloudSessionResult {
+  token: string;
+  expiresAt: string;
+  user: CloudAuthUser;
+}
+
+export interface CloudMeResult {
+  user: CloudAuthUser;
+  expiresAt: string;
+  quota: CloudUserQuota;
+}
+
+export interface CloudServiceStatus {
+  ok: boolean;
+  onlineWorkers: number;
+  busyWorkers?: number;
+  queuedCount: number;
+  maxQueue: number;
+  egressAvailable: boolean;
+  dailyLimit: number;
+  maxDownloads: number;
+  userQuota?: CloudUserQuota | null;
+}
+
+export type CloudJobStatus =
+  | "queued"
+  | "running"
+  | "uploading"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface CloudJobView {
+  id: string;
+  status: CloudJobStatus;
+  phase: string | null;
+  completedSteps: number;
+  totalSteps: number;
+  percent: number;
+  currentTask: string | null;
+  queuePosition: number | null;
+  resolution: string;
+  fps: number;
+  outputFilename: string | null;
+  outputSizeBytes: number | null;
+  downloadCount: number;
+  maxDownloads: number;
+  remainingDownloads: number;
+  error: string | null;
+  cancelRequested?: boolean;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface StartCloudRenderRequest {
+  b50: B50Data;
+  skinZipBase64?: string;
+  resolution?: "1080p" | "720p";
+  fps?: 60 | 30;
+}
+
+export interface CloudDownloadUrlResult {
+  url: string;
+  expiresAt: string;
+  remainingDownloads: number;
+  downloadCount?: number;
+  maxDownloads?: number;
+}
+
 export interface StudioAdapter {
   readonly kind: StudioHostKind;
   readonly label: string;
@@ -116,6 +202,22 @@ export interface StudioAdapter {
   uploadSnapshot(b50: B50Data): Promise<SnapshotUploadResult>;
   uploadSkinZip(zipBlob: Blob, filename?: string): Promise<SkinUploadResult>;
 
+  getCloudStatus(sessionToken?: string): Promise<CloudServiceStatus>;
+  exchangeCloudSession(mshAccessToken: string): Promise<CloudSessionResult>;
+  getCloudMe(sessionToken: string): Promise<CloudMeResult>;
+  logoutCloudSession(sessionToken: string): Promise<void>;
+  startCloudRender(sessionToken: string, req: StartCloudRenderRequest): Promise<CloudJobView>;
+  listCloudJobs(sessionToken: string): Promise<CloudJobView[]>;
+  getCloudJob(sessionToken: string, jobId: string): Promise<CloudJobView>;
+  subscribeCloudJob(
+    sessionToken: string,
+    jobId: string,
+    onUpdate: (job: CloudJobView) => void,
+    onError?: (message: string) => void,
+  ): () => void;
+  cancelCloudJob(sessionToken: string, jobId: string): Promise<CloudJobView | null>;
+  requestCloudDownloadUrl(sessionToken: string, jobId: string): Promise<CloudDownloadUrlResult>;
+
   getDesktopStatus(): Promise<DesktopStatus | null>;
   startLocalRender(req: LocalRenderRequest): Promise<LocalRenderStartResponse>;
   getLocalRenderStatus(jobId: string): Promise<LocalRenderJobState>;
@@ -130,6 +232,71 @@ export interface StudioAdapter {
 
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
+}
+
+function normalizeCloudJob(raw: Record<string, unknown>): CloudJobView {
+  const completedSteps = Number(raw.completedSteps ?? raw.completed_steps ?? 0) || 0;
+  const totalSteps = Number(raw.totalSteps ?? raw.total_steps ?? 0) || 0;
+  const status = String(raw.status || "queued") as CloudJobStatus;
+  const computedPct =
+    status === "completed"
+      ? 100
+      : totalSteps > 0
+        ? Math.min(100, Math.max(0, Math.round((completedSteps / totalSteps) * 100)))
+        : 0;
+  const percent =
+    typeof raw.percent === "number" && Number.isFinite(raw.percent)
+      ? Math.min(100, Math.max(0, Math.round(raw.percent)))
+      : computedPct;
+  const downloadCount = Number(raw.downloadCount ?? raw.download_count ?? 0) || 0;
+  const maxDownloads = Number(raw.maxDownloads ?? raw.max_downloads ?? 3) || 3;
+  const remainingDownloads =
+    typeof raw.remainingDownloads === "number"
+      ? Math.max(0, raw.remainingDownloads)
+      : Math.max(0, maxDownloads - downloadCount);
+
+  return {
+    id: String(raw.id ?? raw.jobId ?? ""),
+    status,
+    phase: raw.phase != null ? String(raw.phase) : null,
+    completedSteps,
+    totalSteps,
+    percent,
+    currentTask: raw.currentTask != null ? String(raw.currentTask) : raw.current_task != null ? String(raw.current_task) : null,
+    queuePosition:
+      typeof raw.queuePosition === "number"
+        ? raw.queuePosition
+        : typeof raw.queue_position === "number"
+          ? raw.queue_position
+          : null,
+    resolution: String(raw.resolution || "1080p"),
+    fps: Number(raw.fps) || 60,
+    outputFilename:
+      raw.outputFilename != null
+        ? String(raw.outputFilename)
+        : raw.output_filename != null
+          ? String(raw.output_filename)
+          : null,
+    outputSizeBytes:
+      raw.outputSizeBytes != null
+        ? Number(raw.outputSizeBytes)
+        : raw.output_size_bytes != null
+          ? Number(raw.output_size_bytes)
+          : null,
+    downloadCount,
+    maxDownloads,
+    remainingDownloads,
+    error: raw.error != null ? String(raw.error) : null,
+    cancelRequested: Boolean(raw.cancelRequested ?? raw.cancel_requested),
+    createdAt: String(raw.createdAt ?? raw.created_at ?? ""),
+    startedAt: raw.startedAt != null ? String(raw.startedAt) : raw.started_at != null ? String(raw.started_at) : null,
+    finishedAt: raw.finishedAt != null ? String(raw.finishedAt) : raw.finished_at != null ? String(raw.finished_at) : null,
+    expiresAt: raw.expiresAt != null ? String(raw.expiresAt) : raw.expires_at != null ? String(raw.expires_at) : null,
+  };
+}
+
+function isCloudJobTerminal(status: CloudJobStatus): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
 }
 
 function createAdapter(config: {
@@ -236,6 +403,309 @@ function createAdapter(config: {
         id: json.id || "",
         url: json.url,
         expiresAt: json.expiresAt,
+      };
+    },
+
+    async getCloudStatus(sessionToken?: string): Promise<CloudServiceStatus> {
+      const headers: Record<string, string> = {};
+      if (sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${sessionToken.trim()}`;
+      }
+      const res = await fetch(`${bffBase}/cloud/status`, {
+        headers,
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as Partial<CloudServiceStatus> & {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || json.message || `获取云端节点状态失败 (HTTP ${res.status})`);
+      }
+      return {
+        ok: json.ok !== false,
+        onlineWorkers: Number(json.onlineWorkers) || 0,
+        busyWorkers: json.busyWorkers != null ? Number(json.busyWorkers) : undefined,
+        queuedCount: Number(json.queuedCount) || 0,
+        maxQueue: Number(json.maxQueue) || 20,
+        egressAvailable: json.egressAvailable !== false,
+        dailyLimit: Number(json.dailyLimit) || 3,
+        maxDownloads: Number(json.maxDownloads) || 3,
+        userQuota: json.userQuota ?? null,
+      };
+    },
+
+    async exchangeCloudSession(mshAccessToken: string): Promise<CloudSessionResult> {
+      const res = await fetch(`${bffBase}/cloud-auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken: mshAccessToken }),
+      });
+      const json = (await res.json().catch(() => ({}))) as Partial<CloudSessionResult> & {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.token || !json.user) {
+        throw new Error(json.error || json.message || `云渲染会话登录失败 (HTTP ${res.status})`);
+      }
+      return {
+        token: json.token,
+        expiresAt: json.expiresAt || "",
+        user: json.user,
+      };
+    },
+
+    async getCloudMe(sessionToken: string): Promise<CloudMeResult> {
+      const res = await fetch(`${bffBase}/cloud-auth/me`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as Partial<CloudMeResult> & {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.user) {
+        const err = new Error(json.error || json.message || `会话已失效 (HTTP ${res.status})`) as Error & {
+          status?: number;
+        };
+        err.status = res.status;
+        throw err;
+      }
+      return {
+        user: json.user,
+        expiresAt: json.expiresAt || "",
+        quota: json.quota ?? {
+          dailyLimit: 3,
+          dailyUsed: 0,
+          dailyRemaining: 3,
+          maxConcurrent: 1,
+          activeCount: 0,
+        },
+      };
+    },
+
+    async logoutCloudSession(sessionToken: string): Promise<void> {
+      if (!sessionToken.trim()) return;
+      await fetch(`${bffBase}/cloud-auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      }).catch(() => {});
+    },
+
+    async startCloudRender(
+      sessionToken: string,
+      req: StartCloudRenderRequest,
+    ): Promise<CloudJobView> {
+      const res = await fetch(`${bffBase}/cloud-jobs`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify(req),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        job?: Record<string, unknown>;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.job) {
+        throw new Error(json.error || json.message || `提交云端渲染失败 (HTTP ${res.status})`);
+      }
+      return normalizeCloudJob(json.job);
+    },
+
+    async listCloudJobs(sessionToken: string): Promise<CloudJobView[]> {
+      const res = await fetch(`${bffBase}/cloud-jobs`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        jobs?: Array<Record<string, unknown>>;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        const err = new Error(json.error || json.message || `获取云端任务失败 (HTTP ${res.status})`) as Error & {
+          status?: number;
+        };
+        err.status = res.status;
+        throw err;
+      }
+      return (json.jobs ?? []).map(normalizeCloudJob);
+    },
+
+    async getCloudJob(sessionToken: string, jobId: string): Promise<CloudJobView> {
+      const res = await fetch(`${bffBase}/cloud-jobs/${encodeURIComponent(jobId)}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        job?: Record<string, unknown>;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.job) {
+        throw new Error(json.error || json.message || `获取任务详情失败 (HTTP ${res.status})`);
+      }
+      return normalizeCloudJob(json.job);
+    },
+
+    subscribeCloudJob(
+      sessionToken: string,
+      jobId: string,
+      onUpdate: (job: CloudJobView) => void,
+      onError?: (message: string) => void,
+    ): () => void {
+      let closed = false;
+      let es: EventSource | null = null;
+      let reconnectTimer: number | null = null;
+      let pollTimer: number | null = null;
+      let reconnectAttempts = 0;
+
+      const clearTimers = () => {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const stop = () => {
+        closed = true;
+        clearTimers();
+        if (es) {
+          es.close();
+          es = null;
+        }
+      };
+
+      const pollOnce = async () => {
+        if (closed) return;
+        try {
+          const res = await fetch(`${bffBase}/cloud-jobs/${encodeURIComponent(jobId)}`, {
+            headers: { Authorization: `Bearer ${sessionToken}` },
+            cache: "no-store",
+          });
+          if (!res.ok) return;
+          const json = (await res.json().catch(() => ({}))) as { job?: Record<string, unknown> };
+          if (!closed && json.job) {
+            const normalized = normalizeCloudJob(json.job);
+            onUpdate(normalized);
+            if (isCloudJobTerminal(normalized.status)) stop();
+          }
+        } catch {
+          // transient error
+        }
+      };
+
+      const startFallbackPolling = () => {
+        if (closed || pollTimer !== null) return;
+        void pollOnce();
+        pollTimer = window.setInterval(() => {
+          void pollOnce();
+        }, 4000);
+      };
+
+      const connect = () => {
+        if (closed) return;
+        try {
+          const url = `${bffBase}/cloud-jobs/${encodeURIComponent(jobId)}/events?token=${encodeURIComponent(sessionToken)}`;
+          es = new EventSource(url);
+          const handlePayload = (ev: MessageEvent) => {
+            if (closed || !ev.data) return;
+            reconnectAttempts = 0;
+            try {
+              const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+              const rawJob =
+                parsed.job && typeof parsed.job === "object"
+                  ? (parsed.job as Record<string, unknown>)
+                  : parsed;
+              const job = normalizeCloudJob(rawJob);
+              onUpdate(job);
+              if (isCloudJobTerminal(job.status)) {
+                stop();
+              }
+            } catch {
+              // ignore malformed SSE frame
+            }
+          };
+
+          es.addEventListener("progress", handlePayload);
+          es.addEventListener("done", handlePayload);
+          es.addEventListener("message", handlePayload);
+          es.addEventListener("error", (ev) => {
+            if (ev instanceof MessageEvent && ev.data) {
+              handlePayload(ev);
+              return;
+            }
+            if (es) {
+              es.close();
+              es = null;
+            }
+            if (closed) return;
+            reconnectAttempts += 1;
+            if (reconnectAttempts <= 3) {
+              const delay = Math.min(8000, 1500 * reconnectAttempts);
+              reconnectTimer = window.setTimeout(() => {
+                void pollOnce();
+                connect();
+              }, delay);
+            } else {
+              onError?.("实时推送已切换为自动轮询");
+              startFallbackPolling();
+            }
+          });
+        } catch {
+          startFallbackPolling();
+        }
+      };
+
+      connect();
+      return stop;
+    },
+
+    async cancelCloudJob(sessionToken: string, jobId: string): Promise<CloudJobView | null> {
+      const res = await fetch(`${bffBase}/cloud-jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        job?: Record<string, unknown>;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || json.message || `取消任务失败 (HTTP ${res.status})`);
+      }
+      return json.job ? normalizeCloudJob(json.job) : null;
+    },
+
+    async requestCloudDownloadUrl(
+      sessionToken: string,
+      jobId: string,
+    ): Promise<CloudDownloadUrlResult> {
+      const res = await fetch(`${bffBase}/cloud-jobs/${encodeURIComponent(jobId)}/download-url`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      const json = (await res.json().catch(() => ({}))) as Partial<CloudDownloadUrlResult> & {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.url) {
+        throw new Error(json.error || json.message || `签发下载链接失败 (HTTP ${res.status})`);
+      }
+      return {
+        url: json.url,
+        expiresAt: json.expiresAt || "",
+        remainingDownloads:
+          typeof json.remainingDownloads === "number" ? json.remainingDownloads : 0,
+        downloadCount: json.downloadCount,
+        maxDownloads: json.maxDownloads,
       };
     },
 

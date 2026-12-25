@@ -40,7 +40,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-tight",
+        "inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10px] font-semibold tracking-tight",
         variant === "default" && "bg-primary text-primary-foreground",
         variant === "secondary" && "bg-secondary text-muted-foreground border border-border",
         variant === "outline" && "border border-border text-muted-foreground",

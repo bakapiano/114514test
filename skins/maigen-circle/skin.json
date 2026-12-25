@@ -46,12 +46,12 @@
     "gradientStops": ["#ff79c6", "#ffaede", "#ffd7ef"]
   },
   "chartStage": {
-    "x": 175,
-    "y": 355,
-    "size": 540,
+    "x": 136,
+    "y": 208,
+    "size": 664,
     "clipCircle": true,
-    "backdropColor": "rgba(8, 12, 22, 0.96)",
-    "ringColor": "rgba(118, 118, 118, 0.65)",
+    "backdropColor": "#07090f",
+    "ringColor": "rgba(255, 255, 255, 0.16)",
     "ringWidth": 2
   },
   "maigenCard": {
@@ -103,7 +103,7 @@
       "color": "#ffffff",
       "strokeColor": "#000000",
       "strokeWidth": 4,
-      "visible": true
+      "visible": false
     },
     "progressBar": {
       "visible": true,

@@ -18,7 +18,8 @@ import { selectHighlightWindow, type ClipWindow } from "./highlight";
 import { buildClipStaticBackdrop, drawClipForeground } from "./layout";
 import { installCanvasShims } from "./shim";
 import { loadSkinPack } from "./skin-loader";
-import type { LoadedSkin, SkinSource } from "./skin-types";
+import { computeActiveButtonLeds, renderCabinetButtonLeds } from "./skin-renderer";
+import type { LoadedSkin, SkinCanvasContext, SkinSource } from "./skin-types";
 import {
   DEFAULT_THEME,
   type B50Entry,
@@ -242,6 +243,10 @@ export async function renderSingleClip(opts: {
         }
         frameCtx.drawImage(chartCanvas, metrics.chartX, metrics.chartY);
         frameCtx.restore();
+
+        // Synchronized real-time warm yellow 8-button arcade LED hit glow
+        const leds = computeActiveButtonLeds(chart, currentMs, opts.settings.mirrorMode ?? "none");
+        renderCabinetButtonLeds(frameCtx as unknown as SkinCanvasContext, metrics, loadedSkin, leds);
       }
 
       // Per-frame foreground overlays: stage ring, stage_bezel.png, frame_overlay.png, progress bar

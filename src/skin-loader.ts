@@ -217,13 +217,14 @@ async function hydrateSkinFromReader(
   // 2b. Load Score Hub 1:1 nameplate, rating bars, rating digits, and DX star gauges
   const sh = manifest.scorehub;
   if (sh) {
-    const [plateImg, avatarImg, nameBgImg, shougouImg, classRankImg, designBarImg] = await Promise.all([
+    const [plateImg, avatarImg, nameBgImg, shougouImg, classRankImg, designBarImg, brandLogoImg] = await Promise.all([
       loadOptionalImage(reader, sh.plateImage),
       loadOptionalImage(reader, sh.avatarPlaceholderImage),
       loadOptionalImage(reader, sh.nameBgImage),
       loadOptionalImage(reader, sh.shougouImage),
       loadOptionalImage(reader, sh.classRankImage),
       loadOptionalImage(reader, sh.designBarImage),
+      loadOptionalImage(reader, sh.brandLogoImage),
     ]);
     if (plateImg) assets.plateImage = plateImg;
     if (avatarImg) assets.avatarPlaceholderImage = avatarImg;
@@ -231,6 +232,7 @@ async function hydrateSkinFromReader(
     if (shougouImg) assets.shougouImage = shougouImg;
     if (classRankImg) assets.classRankImage = classRankImg;
     if (designBarImg) assets.designBarImage = designBarImg;
+    if (brandLogoImg) assets.brandLogoImage = brandLogoImg;
 
     if (sh.ratingBarDir) {
       const dir = sh.ratingBarDir.replace(/\/+$/, "");

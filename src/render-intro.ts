@@ -10,7 +10,7 @@ import { ensureFontsLoaded } from "./fonts";
 import { buildSlideFrameCanvas } from "./layout";
 import { loadSkinPack } from "./skin-loader";
 import type { LoadedSkin } from "./skin-types";
-import type { B50Data, SlideCardConfig } from "./types";
+import { buildUnifiedTimeline, type B50Data, type SlideCardConfig } from "./types";
 
 async function renderSingleSlideMp4(opts: {
   data: B50Data;
@@ -129,6 +129,16 @@ export async function renderIntroAndOutroClips(opts: {
   hwaccel?: string;
   loadedSkin?: LoadedSkin;
 }): Promise<string[]> {
+  const timeline = buildUnifiedTimeline(opts.data);
+  const slideItems = timeline.filter(
+    (item): item is Extract<(typeof timeline)[number], { kind: "slide" }> => item.kind === "slide",
+  );
+
+  // Zero slides in timeline -> nothing to render (no automatic hardcoded default OP!)
+  if (slideItems.length === 0) {
+    return [];
+  }
+
   ensureFontsLoaded();
   const loadedSkin =
     opts.loadedSkin ??
@@ -138,72 +148,41 @@ export async function renderIntroAndOutroClips(opts: {
       theme: opts.data.theme,
     }));
 
-  const entries = [...opts.data.b15, ...opts.data.b35];
+  // Only fetch 50-jacket mosaic covers for custom "classic" skins that use them on slides
   const covers = new Map<number, Image>();
-  const queue = [...entries];
-  await Promise.all(
-    Array.from({ length: 6 }, async () => {
-      while (queue.length) {
-        const entry = queue.shift()!;
-        if (covers.has(entry.lxnsMusicId)) continue;
-        const buf = await fetchCoverBuffer(entry);
-        if (!buf) continue;
-        try {
-          covers.set(entry.lxnsMusicId, await loadImage(buf));
-        } catch {
-          // ignore bad cover
+  if (loadedSkin.manifest.layoutPreset !== "maigen" && loadedSkin.manifest.layoutPreset !== "scorehub") {
+    const entries = [...opts.data.b15, ...opts.data.b35];
+    const queue = [...entries];
+    await Promise.all(
+      Array.from({ length: 6 }, async () => {
+        while (queue.length) {
+          const entry = queue.shift()!;
+          if (covers.has(entry.lxnsMusicId)) continue;
+          const buf = await fetchCoverBuffer(entry);
+          if (!buf) continue;
+          try {
+            covers.set(entry.lxnsMusicId, await loadImage(buf));
+          } catch {
+            // ignore bad cover
+          }
         }
-      }
-    }),
-  );
-
-  const outputs: string[] = [];
-  const opSlides = opts.data.opSlides ?? [];
-  if (opSlides.length === 0) {
-    const out = join(opts.outDir, "00_op_00.mp4");
-    await renderSingleSlideMp4({
-      data: opts.data,
-      covers,
-      outputPath: out,
-      durationSec: opts.data.settings.introDurationSec || 5,
-      kind: "op",
-      preset: opts.preset,
-      encoder: opts.encoder,
-      hwaccel: opts.hwaccel,
-      loadedSkin,
-    });
-    outputs.push(out);
-  } else {
-    for (let i = 0; i < opSlides.length; i++) {
-      const slide = opSlides[i];
-      const out = join(opts.outDir, `00_op_${String(i).padStart(2, "0")}.mp4`);
-      await renderSingleSlideMp4({
-        data: opts.data,
-        covers,
-        outputPath: out,
-        durationSec: Math.max(1, slide.durationSec || 5),
-        slide,
-        kind: "op",
-        preset: opts.preset,
-        encoder: opts.encoder,
-        hwaccel: opts.hwaccel,
-        loadedSkin,
-      });
-      outputs.push(out);
-    }
+      }),
+    );
   }
 
-  const edSlides = opts.data.edSlides ?? [];
-  for (let i = 0; i < edSlides.length; i++) {
-    const slide = edSlides[i];
-    const out = join(opts.outDir, `99_ed_${String(i).padStart(2, "0")}.mp4`);
+  const outputs: string[] = [];
+  const renderedFiles = new Set<string>();
+  for (const item of slideItems) {
+    if (renderedFiles.has(item.slideFileName)) continue;
+    renderedFiles.add(item.slideFileName);
+    const out = join(opts.outDir, item.slideFileName);
     await renderSingleSlideMp4({
       data: opts.data,
       covers,
       outputPath: out,
-      durationSec: Math.max(1, slide.durationSec || 5),
-      slide,
-      kind: "ed",
+      durationSec: Math.max(1, item.slide.durationSec || 5),
+      slide: item.slide,
+      kind: "op",
       preset: opts.preset,
       encoder: opts.encoder,
       hwaccel: opts.hwaccel,

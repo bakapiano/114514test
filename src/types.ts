@@ -45,13 +45,37 @@ export interface B50ThemeConfig {
   commentFontSize?: number;
 }
 
+export interface SlideTextBlock {
+  id: string;
+  text: string;
+  /** Font size in px on 1920x1080 base canvas (e.g. 72 for title, 36 for subtitle/body) */
+  fontSize: number;
+  /** CSS hex color e.g. "#ffffff" */
+  color: string;
+  /** Default true (800 weight vs 400 weight) */
+  bold?: boolean;
+  /** Default "center" */
+  align?: "left" | "center" | "right";
+  /** Optional outline stroke color e.g. "#0f172a" */
+  strokeColor?: string;
+  /** Outline stroke width in px on 1920x1080 base canvas; 0 or omitted disables stroke */
+  strokeWidth?: number;
+}
+
 export interface SlideCardConfig {
   id?: string;
   title: string;
   subtitle?: string;
   body?: string;
+  accentColor?: string;
   durationSec: number;
+  /** Unified multi-block text content; when set, supersedes legacy title/subtitle/body */
+  blocks?: SlideTextBlock[];
 }
+
+export type TimelineItemRef =
+  | { type: "slide"; slideId: string }
+  | { type: "song"; section: "b35" | "b15"; musicId: number | string; chartIndex: number };
 
 export interface B50Entry {
   section: "b15" | "b35";
@@ -90,6 +114,10 @@ export interface B50Data {
   theme?: B50ThemeConfig;
   /** Declarative Skin Pack v1 reference (built-in id, remote .zip url, or localPath) */
   skin?: SkinSource;
+  /** Unified text slides (referenced by `timeline`) */
+  slides?: SlideCardConfig[];
+  /** Explicit arbitrary-order playback timeline mixing text slides and songs */
+  timeline?: TimelineItemRef[];
   opSlides?: SlideCardConfig[];
   edSlides?: SlideCardConfig[];
   b15: B50Entry[];
@@ -101,6 +129,21 @@ export interface PlaybackOrderItem {
   entry: B50Entry;
   clipFileName: string;
 }
+
+export type UnifiedTimelineItem =
+  | {
+      kind: "slide";
+      slide: SlideCardConfig;
+      slideId: string;
+      slideFileName: string;
+    }
+  | {
+      kind: "song";
+      entry: B50Entry;
+      clipIndex: number;
+      totalSongs: number;
+      clipFileName: string;
+    };
 
 export const DEFAULT_SETTINGS: B50RenderSettings = {
   width: 1920,
@@ -131,21 +174,222 @@ export const DEFAULT_THEME: B50ThemeConfig = {
 };
 
 /**
- * Standard B50 video playback order:
- * Visible B35 (#35 -> #1), then visible B15 (#15 -> #1).
+ * Sanitizes a slide id into a safe cross-platform filename segment for `slide-<safeId>.mp4`.
  */
-export function buildPlaybackOrder(data: B50Data): PlaybackOrderItem[] {
+export function sanitizeSlideId(slideId: string): string {
+  const cleaned = slideId.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned || "slide";
+}
+
+/**
+ * Returns `slide.blocks` if present, otherwise converts legacy `title` / `subtitle` / `body`
+ * fields into equivalent `SlideTextBlock[]`.
+ */
+export function normalizeSlideBlocks(slide: SlideCardConfig): SlideTextBlock[] {
+  if (Array.isArray(slide.blocks)) {
+    return slide.blocks;
+  }
+  const blocks: SlideTextBlock[] = [];
+  if (slide.title && slide.title.trim()) {
+    blocks.push({
+      id: "title",
+      text: slide.title,
+      fontSize: 72,
+      color: "#ffffff",
+      bold: true,
+      align: "center",
+      strokeColor: "#0f172a",
+      strokeWidth: 8,
+    });
+  }
+  if (slide.subtitle && slide.subtitle.trim()) {
+    blocks.push({
+      id: "subtitle",
+      text: slide.subtitle,
+      fontSize: 38,
+      color: slide.accentColor || "#fde047",
+      bold: true,
+      align: "center",
+      strokeColor: "#0f172a",
+      strokeWidth: 5,
+    });
+  }
+  if (slide.body && slide.body.trim()) {
+    blocks.push({
+      id: "body",
+      text: slide.body,
+      fontSize: 36,
+      color: "#f8fafc",
+      bold: false,
+      align: "center",
+      strokeColor: "#0f172a",
+      strokeWidth: 5,
+    });
+  }
+  return blocks;
+}
+
+/**
+ * Creates a clean 5-second text slide with 2 pre-filled centered blocks (title + subtitle).
+ */
+export function createDefaultTextSlide(id?: string): SlideCardConfig {
+  const slideId =
+    id?.trim() || `slide_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  return {
+    id: slideId,
+    title: "文字卡片",
+    durationSec: 5,
+    blocks: [
+      {
+        id: `${slideId}_title`,
+        text: "我的 maimai DX Best 50",
+        fontSize: 72,
+        color: "#ffffff",
+        bold: true,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 8,
+      },
+      {
+        id: `${slideId}_subtitle`,
+        text: "在这里输入副标题或正文",
+        fontSize: 36,
+        color: "#f8fafc",
+        bold: false,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 5,
+      },
+    ],
+  };
+}
+
+function makeSongKey(section: "b35" | "b15", musicId: string | number, chartIndex: number): string {
+  return `${section}:${String(musicId)}:${chartIndex}`;
+}
+
+/**
+ * Builds the canonical unified playback timeline mixing text slides and enabled songs:
+ * - When `data.timeline` is present, follows `data.timeline` in exact order (resolving slides
+ *   from `data.slides` / `opSlides` / `edSlides` and enabled songs from `b35`/`b15`, appending
+ *   any unreferenced enabled songs at the end so nothing is ever lost).
+ * - When `data.timeline` is absent (legacy `b50.json`), emits
+ *   `[...(opSlides ?? []), ...b35(desc), ...b15(desc), ...(edSlides ?? [])]`.
+ */
+export function buildUnifiedTimeline(data: B50Data): UnifiedTimelineItem[] {
   const b35Ordered = [...data.b35].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
   const b15Ordered = [...data.b15].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
-  const combined = [...b35Ordered, ...b15Ordered];
-  return combined.map((entry, idx) => {
-    const orderIndex = idx + 1;
-    const seq = String(orderIndex).padStart(2, "0");
-    const rankStr = String(entry.rank).padStart(2, "0");
+  const defaultSongs = [...b35Ordered, ...b15Ordered];
+
+  const slideById = new Map<string, SlideCardConfig>();
+  const registerSlides = (list: SlideCardConfig[] | undefined, prefix: string) => {
+    if (!list) return;
+    list.forEach((s, idx) => {
+      const id = s.id?.trim() || `${prefix}_${idx}`;
+      if (!slideById.has(id)) {
+        slideById.set(id, { ...s, id });
+      }
+    });
+  };
+  registerSlides(data.slides, "slide");
+  registerSlides(data.opSlides, "op");
+  registerSlides(data.edSlides, "ed");
+
+  type RawItem =
+    | { kind: "slide"; slide: SlideCardConfig; slideId: string }
+    | { kind: "song"; entry: B50Entry };
+
+  const rawItems: RawItem[] = [];
+
+  if (Array.isArray(data.timeline)) {
+    const songByPrimaryKey = new Map<string, B50Entry>();
+    const songByLxnsKey = new Map<string, B50Entry>();
+    for (const entry of defaultSongs) {
+      songByPrimaryKey.set(makeSongKey(entry.section, entry.musicId, entry.chartIndex), entry);
+      if (Number.isFinite(entry.lxnsMusicId)) {
+        songByLxnsKey.set(makeSongKey(entry.section, entry.lxnsMusicId, entry.chartIndex), entry);
+      }
+    }
+    const usedEntries = new Set<B50Entry>();
+
+    for (const ref of data.timeline) {
+      if (ref.type === "slide") {
+        const slide = slideById.get(ref.slideId);
+        if (slide) {
+          rawItems.push({ kind: "slide", slide, slideId: slide.id || ref.slideId });
+        }
+      } else if (ref.type === "song") {
+        const key = makeSongKey(ref.section, ref.musicId, ref.chartIndex);
+        const entry = songByPrimaryKey.get(key) ?? songByLxnsKey.get(key);
+        if (entry && !usedEntries.has(entry)) {
+          usedEntries.add(entry);
+          rawItems.push({ kind: "song", entry });
+        }
+      }
+    }
+
+    // Append any enabled songs not yet referenced in timeline so nothing is ever lost
+    for (const entry of defaultSongs) {
+      if (!usedEntries.has(entry)) {
+        usedEntries.add(entry);
+        rawItems.push({ kind: "song", entry });
+      }
+    }
+  } else {
+    const opSlides = data.opSlides ?? [];
+    opSlides.forEach((s, idx) => {
+      const slideId = s.id?.trim() || `op_${idx}`;
+      rawItems.push({ kind: "slide", slide: { ...s, id: slideId }, slideId });
+    });
+    if (opSlides.length === 0 && data.slides && data.slides.length > 0) {
+      data.slides.forEach((s, idx) => {
+        const slideId = s.id?.trim() || `slide_${idx}`;
+        rawItems.push({ kind: "slide", slide: { ...s, id: slideId }, slideId });
+      });
+    }
+    for (const entry of defaultSongs) {
+      rawItems.push({ kind: "song", entry });
+    }
+    (data.edSlides ?? []).forEach((s, idx) => {
+      const slideId = s.id?.trim() || `ed_${idx}`;
+      rawItems.push({ kind: "slide", slide: { ...s, id: slideId }, slideId });
+    });
+  }
+
+  const totalSongs = rawItems.reduce((acc, item) => acc + (item.kind === "song" ? 1 : 0), 0);
+  let songCounter = 0;
+
+  return rawItems.map((item): UnifiedTimelineItem => {
+    if (item.kind === "slide") {
+      return {
+        kind: "slide",
+        slide: item.slide,
+        slideId: item.slideId,
+        slideFileName: `slide-${sanitizeSlideId(item.slideId)}.mp4`,
+      };
+    }
+    songCounter += 1;
+    const seq = String(songCounter).padStart(2, "0");
+    const rankStr = String(item.entry.rank).padStart(2, "0");
     return {
-      orderIndex,
-      entry,
-      clipFileName: `clip_${seq}_${entry.section}_${rankStr}_${entry.musicId}.mp4`,
+      kind: "song",
+      entry: item.entry,
+      clipIndex: songCounter,
+      totalSongs,
+      clipFileName: `clip_${seq}_${item.entry.section}_${rankStr}_${item.entry.musicId}.mp4`,
     };
   });
+}
+
+/**
+ * Standard B50 video playback order for songs — matches `buildUnifiedTimeline(data)` song order.
+ */
+export function buildPlaybackOrder(data: B50Data): PlaybackOrderItem[] {
+  return buildUnifiedTimeline(data)
+    .filter((item): item is Extract<UnifiedTimelineItem, { kind: "song" }> => item.kind === "song")
+    .map((item) => ({
+      orderIndex: item.clipIndex,
+      entry: item.entry,
+      clipFileName: item.clipFileName,
+    }));
 }

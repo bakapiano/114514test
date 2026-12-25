@@ -1,101 +1,76 @@
 {
   "schemaVersion": 1,
   "id": "scorehub-card",
-  "name": "Score Hub B50 卡片",
+  "name": "maimai score hub 网站风格",
   "author": "maimai Score Hub",
-  "version": "1.0.0",
-  "description": "1:1 replica of maimai Score Hub's iconic Best 50 export card, player nameplate (姓名框), DX Rating tiers, and pastel aurora backdrop.",
+  "version": "2.3.0",
+  "description": "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring, airy pastel diagonal backdrop, and subtle brand watermark.",
   "layoutPreset": "scorehub",
   "baseWidth": 1920,
   "baseHeight": 1080,
   "colors": {
-    "title": "#1e1b4b",
-    "subText": "#334155",
-    "mutedText": "#64748b",
-    "rating": "#7c81ff",
-    "b15Accent": "#6366f1",
-    "b35Accent": "#ec4899",
-    "cardBg": "rgba(255, 255, 255, 0.90)",
-    "cardBorder": "rgba(124, 129, 255, 0.36)",
-    "commentBg": "rgba(255, 255, 255, 0.88)",
-    "stageRing": "rgba(255, 255, 255, 0.92)",
+    "title": "#f1f5f9",
+    "subText": "#e5e7eb",
+    "mutedText": "#9ca3af",
+    "rating": "#f1f5f9",
+    "b15Accent": "#5eead4",
+    "b35Accent": "#38bdf8",
+    "cardBg": "rgba(28, 30, 36, 0.88)",
+    "cardBorder": "rgba(255, 255, 255, 0.10)",
+    "commentBg": "rgba(28, 30, 36, 0.86)",
+    "stageRing": "rgba(255, 255, 255, 0.16)",
     "difficulties": {
-      "0": "#6fe163",
-      "1": "#f8df3a",
-      "2": "#fc4255",
-      "3": "#9a15ff",
-      "4": "#dc9fff"
+      "0": "#22c55e",
+      "1": "#eab308",
+      "2": "#ef4444",
+      "3": "#9941ff",
+      "4": "#b56bff"
     }
   },
   "background": {
-    "mode": "image",
-    "image": "assets/bg_scorehub.jpg",
+    "mode": "gradient",
     "blurPx": 0,
     "brightness": 1.0,
     "saturate": 1.0,
     "vignetteEnabled": false,
-    "gradientStops": ["#7c81ff", "#c1f7e1", "#ffffff"]
+    "gradientStops": ["#9ad8fb", "#c6f4ec", "#fadce9"]
   },
   "chartStage": {
-    "x": 924,
-    "y": 68,
-    "size": 944,
+    "x": 136,
+    "y": 208,
+    "size": 664,
     "clipCircle": true,
-    "backdropColor": "rgba(12, 16, 30, 0.92)",
-    "ringColor": "rgba(255, 255, 255, 0.92)",
-    "ringWidth": 6
+    "backdropColor": "#07090f",
+    "ringColor": "rgba(255, 255, 255, 0.16)",
+    "ringWidth": 2
   },
   "scorehub": {
-    "plateX": 48,
-    "plateY": 38,
-    "plateScale": 1.03,
-    "cardX": 48,
-    "cardY": 244,
-    "cardScale": 3.12,
-    "plateImage": "assets/plate.png",
-    "avatarPlaceholderImage": "assets/avatar_placeholder.png",
-    "nameBgImage": "assets/name_bg.png",
-    "shougouImage": "assets/shougou.png",
-    "classRankImage": "assets/class_rank.png",
-    "designBarImage": "assets/design_bar.png",
-    "cardBgByDifficulty": {
-      "0": "assets/cards/0.png",
-      "1": "assets/cards/1.png",
-      "2": "assets/cards/2.png",
-      "3": "assets/cards/3.png",
-      "4": "assets/cards/4.png"
-    },
-    "ratingBarDir": "assets/rating_bars",
-    "ratingDigitDir": "assets/rating_digits",
+    "brandLogoImage": "assets/brand_logo.png",
     "dxStarDir": "assets/dx_stars"
   },
   "slots": {
     "rankBadge": { "imageDir": "assets/badges/", "visible": true },
     "statusBadges": { "imageDir": "assets/badges/", "visible": true },
     "commentBox": {
-      "x": 48,
-      "y": 608,
-      "width": 824,
-      "height": 348,
-      "fontSize": 25,
-      "radius": 22,
-      "color": "#1e293b",
-      "bgColor": "rgba(255, 255, 255, 0.90)",
-      "borderColor": "rgba(124, 129, 255, 0.36)",
+      "x": 955,
+      "y": 674,
+      "width": 875,
+      "height": 310,
+      "fontSize": 32,
+      "radius": 28,
+      "color": "#e5e7eb",
+      "bgColor": "rgba(28, 30, 36, 0.86)",
+      "borderColor": "rgba(255, 255, 255, 0.10)",
       "visible": true
     },
     "footer": {
-      "x": 48,
-      "y": 976,
-      "maxWidth": 824,
-      "fontSize": 22,
       "visible": true
     },
     "progressBar": {
       "visible": true,
       "height": 6,
-      "color": "#7c81ff",
-      "bgColor": "rgba(124, 129, 255, 0.22)"
+      "color": "#38bdf8",
+      "bgColor": "rgba(15, 23, 42, 0.14)"
     }
   }
 }

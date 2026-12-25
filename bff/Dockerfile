@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:22-alpine
+ARG NODE_IMAGE=node:24.22.1-bookworm-slim
 
 FROM ${NODE_IMAGE} AS builder
 WORKDIR /app
@@ -18,7 +18,7 @@ ENV DATA_DIR=/data
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/dist ./dist
 
-RUN mkdir -p /data/snapshots /data/skins /data/covers && chown -R node:node /data /app
+RUN mkdir -p /data/snapshots /data/skins /data/covers /data/cloud-inputs && chown -R node:node /data /app
 USER node
 
 EXPOSE 9070

@@ -40,7 +40,7 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     }
     raw = await res.text();
   } else {
-    const inputPath = resolve(process.cwd(), args.input || "data/b50.json");
+    const inputPath = resolve(process.cwd(), args.input || args.b50 || "data/b50.json");
     raw = await readFile(inputPath, "utf8");
   }
 
@@ -91,6 +91,8 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     settings,
     theme,
     ...(skin ? { skin } : {}),
+    ...(Array.isArray(parsed.slides) ? { slides: parsed.slides } : {}),
+    ...(Array.isArray(parsed.timeline) ? { timeline: parsed.timeline } : {}),
     opSlides: parsed.opSlides ?? [],
     edSlides: parsed.edSlides ?? [],
     b15: parsed.b15,

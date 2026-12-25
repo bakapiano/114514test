@@ -1,34 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  Cpu,
+  Disc3,
   Download,
-  Eye,
-  EyeOff,
-  FileArchive,
-  GripVertical,
-  ListMusic,
   Moon,
-  Package,
   Palette,
-  Play,
-  Plus,
-  RotateCcw,
   SlidersHorizontal,
   Sun,
-  Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
   buildPlaybackOrder,
+  createDefaultTextSlide,
   type B50Data,
   type B50Entry,
+  type B50RenderSettings,
   type MirrorModeOption,
   type SlideCardConfig,
   type ThemePresetId,
+  type TimelineItemRef,
 } from "@shared-types";
 import { getBuiltinSkinManifest } from "@skin-renderer";
 import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
@@ -38,67 +30,163 @@ import {
   type StudioAdapter,
 } from "./adapter";
 import {
-  ExportModal,
+  ExportPage,
   GH_OAUTH_OPEN_EXPORT_KEY,
   GH_OAUTH_STATE_KEY,
   GH_TOKEN_STORAGE,
   type CustomSkinZipHandle,
-} from "./components/ExportModal";
+  type ExportPageView,
+} from "./components/ExportPage";
 import { ImportModal } from "./components/ImportModal";
+import { MobileVinylDock } from "./components/MobileVinylDock";
 import { SequencePreviewModal } from "./components/SequencePreviewModal";
+import { SlideEditorSection } from "./components/SlideEditorSection";
 import { StagePreview } from "./components/StagePreview";
-import { Badge, Input, Textarea } from "./components/ui/input";
+import { TimelineSidebar, getEntryKey } from "./components/TimelineSidebar";
+import { BufferedCommentField } from "./components/ui/buffered-input";
+import { Input } from "./components/ui/input";
 import { Button } from "./components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select";
 import { Slider } from "./components/ui/slider";
 import { Switch } from "./components/ui/switch";
-import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { ToastBar, type ToastMessage, type ToastTone } from "./components/ui/toast-bar";
 import { getGitHubUser, type GitHubUser } from "./github-api";
-import { importFromUrl, normalizeB50Json } from "./importers";
 import {
-  generateSkinTemplateZip,
+  MSH_CLOUD_SESSION_KEY,
+  MSH_OAUTH_INTENT_KEY,
+  MSH_OAUTH_STATE_KEY,
+  buildEditorTimeline,
+  clearMshOAuthSession,
+  exchangeMshOAuthCode,
+  fetchMshOAuthB50,
+  importFromUrl,
+  normalizeB50Json,
+} from "./importers";
+import {
   loadBuiltinSkinBundle,
-  loadSkinZipFromBlob,
   resolveBuiltinSkinId,
   type LoadedBrowserSkin,
 } from "./skin-pack";
 
 const DRAFT_STORAGE_KEY = "msh_b50_video_studio_draft_v2";
 const UI_THEME_STORAGE_KEY = "msh_b50_ui_theme_v1";
+const PANE_WIDTHS_STORAGE_KEY = "msh_b50_pane_widths_v1";
+const DEFAULT_LEFT_PANE_W = 372;
+const DEFAULT_RIGHT_PANE_W = 340;
+const MIN_SIDE_PANE_W = 280;
+const MAX_SIDE_PANE_W = 540;
+const MIN_CENTER_PANE_W = 420;
 const EMPTY_SKIN_ASSETS: SkinLoadedAssets = {};
 
-type LeftTab = "all" | "b35" | "b15" | "oped";
-type RightTab = "song" | "oped" | "skin" | "engine";
-type MobileTab = "list" | "song" | "skin" | "more";
+function clampPaneWidths(
+  left: number,
+  right: number,
+  viewportW: number,
+  anchor: "left" | "right" | "both" = "both",
+): { left: number; right: number } {
+  const safeViewport = Math.max(viewportW, MIN_SIDE_PANE_W * 2 + MIN_CENTER_PANE_W);
+  const maxCombined = Math.max(MIN_SIDE_PANE_W * 2, safeViewport - MIN_CENTER_PANE_W);
+  let l = Math.round(Math.min(MAX_SIDE_PANE_W, Math.max(MIN_SIDE_PANE_W, left)));
+  let r = Math.round(Math.min(MAX_SIDE_PANE_W, Math.max(MIN_SIDE_PANE_W, right)));
+
+  if (l + r > maxCombined) {
+    if (anchor === "left") {
+      l = Math.max(MIN_SIDE_PANE_W, Math.min(MAX_SIDE_PANE_W, maxCombined - r));
+    } else if (anchor === "right") {
+      r = Math.max(MIN_SIDE_PANE_W, Math.min(MAX_SIDE_PANE_W, maxCombined - l));
+    } else {
+      const excess = l + r - maxCombined;
+      const shrinkR = Math.min(r - MIN_SIDE_PANE_W, Math.ceil(excess / 2));
+      r -= shrinkR;
+      const shrinkL = Math.min(l - MIN_SIDE_PANE_W, excess - shrinkR);
+      l -= shrinkL;
+    }
+  }
+  return { left: l, right: r };
+}
+
+function loadInitialPaneWidths(): { left: number; right: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+  try {
+    const raw = typeof window !== "undefined" ? localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { left?: unknown; right?: unknown };
+      if (typeof parsed.left === "number" && typeof parsed.right === "number") {
+        return clampPaneWidths(parsed.left, parsed.right, vw, "both");
+      }
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return clampPaneWidths(DEFAULT_LEFT_PANE_W, DEFAULT_RIGHT_PANE_W, vw, "both");
+}
+
+function isReturningFromMshCloudOAuth(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const hasCode = Boolean(params.get("code"));
+  const isMsh = Boolean(sessionStorage.getItem(MSH_OAUTH_STATE_KEY));
+  const isCloudIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY) === "cloud";
+  return hasCode && isMsh && isCloudIntent;
+}
+
+function isReturningFromGhInstall(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.has("installation_id") || params.has("setup_action");
+}
+
+function isReturningFromGhOAuth(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const isMsh = Boolean(sessionStorage.getItem(MSH_OAUTH_STATE_KEY));
+  if (isMsh) return false;
+  if (isReturningFromGhInstall()) return true;
+  const hasCode = Boolean(params.get("code"));
+  const openExport = sessionStorage.getItem(GH_OAUTH_OPEN_EXPORT_KEY) === "1";
+  return hasCode && openExport;
+}
+
+function isExchangingGhCodeOnLoad(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const hasCode = Boolean(params.get("code"));
+  const isMsh = Boolean(sessionStorage.getItem(MSH_OAUTH_STATE_KEY));
+  if (!hasCode || isMsh) return false;
+  return (
+    isReturningFromGhInstall() ||
+    sessionStorage.getItem(GH_OAUTH_OPEN_EXPORT_KEY) === "1"
+  );
+}
+
+function loadSavedDraftSync(): B50Data | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!saved) return null;
+    return normalizeB50Json(JSON.parse(saved));
+  } catch {
+    return null;
+  }
+}
+
 type UiTheme = "dark" | "light";
 
 const FLAGSHIP_SKINS: Array<{
   id: ThemePresetId;
   name: string;
-  subtitle: string;
-  badge: string;
-  colors: string[];
 }> = [
   {
+    id: "maigen-circle",
+    name: "maimai CiRCLE 风格",
+  },
+  {
     id: "maigen-prism",
-    name: "mai-gen PRiSM",
-    subtitle: "经典洗衣机框 + 金色精灵数字 + 心得贴纸板",
-    badge: "默认",
-    colors: ["#9ad6ff", "#ff87a3", "#fbbf24"],
+    name: "maimai PRiSM 风格",
   },
   {
     id: "scorehub-card",
-    name: "Score Hub 1:1",
-    subtitle: "1:1 复刻主站 B50 卡片 + 姓名框（含占位头像）",
-    badge: "主站风",
-    colors: ["#7c81ff", "#c1f7e1", "#ec4899"],
-  },
-  {
-    id: "maigen-circle",
-    name: "mai-gen CiRCLE",
-    subtitle: "舞萌 DX CiRCLE 2026 主题背景与片头配色",
-    badge: "2026",
-    colors: ["#ff66b2", "#a3e635", "#38bdf8"],
+    name: "maimai score hub 网站风格",
   },
 ];
 
@@ -117,74 +205,6 @@ function useIsMobileViewport(): boolean {
   return isMobile;
 }
 
-const BADGE_ASSET_BASE = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/scorehub-card/assets/badges`;
-
-function getRankBadgeKey(achievement: number): string {
-  if (achievement >= 1005000) return "SSSP";
-  if (achievement >= 1000000) return "SSS";
-  if (achievement >= 995000) return "SSP";
-  if (achievement >= 990000) return "SS";
-  if (achievement >= 980000) return "SP";
-  if (achievement >= 970000) return "S";
-  if (achievement >= 940000) return "AAA";
-  if (achievement >= 900000) return "AA";
-  if (achievement >= 800000) return "A";
-  if (achievement >= 750000) return "BBB";
-  if (achievement >= 700000) return "BB";
-  if (achievement >= 600000) return "B";
-  if (achievement >= 500000) return "C";
-  return "D";
-}
-
-function getFcBadgeKey(fc?: string | null): string | null {
-  switch ((fc ?? "").toLowerCase()) {
-    case "app":
-      return "APP";
-    case "ap":
-      return "AP";
-    case "fcp":
-      return "FCP";
-    case "fc":
-      return "FC";
-    default:
-      return null;
-  }
-}
-
-function getFsBadgeKey(fs?: string | null): string | null {
-  switch ((fs ?? "").toLowerCase()) {
-    case "fsdp":
-    case "fdxp":
-      return "FDXP";
-    case "fsd":
-    case "fdx":
-      return "FDX";
-    case "fsp":
-      return "FSP";
-    case "fs":
-      return "FS";
-    default:
-      return null;
-  }
-}
-
-function getDifficultyBadgeClass(chartIndex: number): string {
-  switch (chartIndex) {
-    case 0:
-      return "bg-emerald-600 text-white";
-    case 1:
-      return "bg-amber-500 text-zinc-950";
-    case 2:
-      return "bg-rose-600 text-white";
-    case 3:
-      return "bg-purple-600 text-white";
-    case 4:
-      return "bg-purple-200 text-purple-950 border border-purple-400/60";
-    default:
-      return "bg-secondary text-foreground";
-  }
-}
-
 export default function App() {
   const isMobile = useIsMobileViewport();
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => {
@@ -193,23 +213,34 @@ export default function App() {
   });
 
   const [adapter, setAdapter] = useState<StudioAdapter>(() => detectStudioAdapterSync());
-  const [data, setData] = useState<B50Data | null>(null);
-  const [leftTab, setLeftTab] = useState<LeftTab>("all");
-  const [rightTab, setRightTab] = useState<RightTab>("song");
-  const [mobileTab, setMobileTab] = useState<MobileTab>("song");
+  const [data, setData] = useState<B50Data | null>(() => loadSavedDraftSync());
   const [selectedKey, setSelectedKey] = useState<string>("");
-  const [previewSlideTarget, setPreviewSlideTarget] = useState<{
-    kind: "op" | "ed";
-    index: number;
-  } | null>(null);
+  const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
+  const [isStagePlaying, setIsStagePlaying] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [showExport, setShowExport] = useState(false);
+  const [showExport, setShowExport] = useState<boolean>(
+    () => isReturningFromGhOAuth() || isReturningFromMshCloudOAuth(),
+  );
+  const [exportInitialView, setExportInitialView] = useState<ExportPageView>(() =>
+    isReturningFromMshCloudOAuth() ? "cloud" : isReturningFromGhOAuth() ? "github" : "select",
+  );
   const [showSequencePreview, setShowSequencePreview] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("加载中...");
+  const [, setSaveStatus] = useState("加载中...");
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastIdRef = useRef(0);
 
   // GitHub OAuth session state
   const [ghToken, setGhToken] = useState(() => localStorage.getItem(GH_TOKEN_STORAGE) || "");
   const [ghUser, setGhUser] = useState<GitHubUser | null>(null);
+  const [ghOAuthLoading, setGhOAuthLoading] = useState<boolean>(() => isExchangingGhCodeOnLoad());
+
+  // Cloud Render (maimai score hub BFF) session state
+  const [cloudToken, setCloudToken] = useState(
+    () => localStorage.getItem(MSH_CLOUD_SESSION_KEY) || "",
+  );
+  const [cloudAuthLoading, setCloudAuthLoading] = useState<boolean>(() =>
+    isReturningFromMshCloudOAuth(),
+  );
 
   // Custom .zip Skin Pack + Built-in static Skin Pack assets state
   const [customSkin, setCustomSkin] = useState<LoadedBrowserSkin | null>(null);
@@ -219,17 +250,32 @@ export default function App() {
     manifest: SkinManifest;
     assets: SkinLoadedAssets;
   } | null>(null);
-  const [skinError, setSkinError] = useState("");
-  const [skinDragging, setSkinDragging] = useState(false);
   const [skinVersion, setSkinVersion] = useState(0);
+  const [commentFontDraft, setCommentFontDraft] = useState<string | null>(null);
+  const [clipDurationDraft, setClipDurationDraft] = useState<string | null>(null);
+  const [paneWidths, setPaneWidths] = useState<{ left: number; right: number }>(() =>
+    loadInitialPaneWidths(),
+  );
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [draggingDivider, setDraggingDivider] = useState<"left" | "right" | null>(null);
+  const dividerDragRef = useRef<{
+    side: "left" | "right";
+    pointerId: number;
+    startX: number;
+    startLeft: number;
+    startRight: number;
+  } | null>(null);
+  const latestPaneWidthsRef = useRef(paneWidths);
+  latestPaneWidthsRef.current = paneWidths;
   const customSkinCleanupRef = useRef<(() => void) | null>(null);
 
-  // Playlist drag-and-drop reorder state
-  const [draggingKey, setDraggingKey] = useState<string | null>(null);
-  const [dragOverState, setDragOverState] = useState<{
-    key: string;
-    position: "before" | "after";
-  } | null>(null);
+  // Debounced localStorage draft persistence refs (zero sync stringify on keystroke!)
+  const latestDataRef = useRef<B50Data | null>(null);
+  const draftDirtyRef = useRef(false);
+  const draftTimerRef = useRef<number | null>(null);
+  const hydratedRef = useRef(false);
 
   // Sync Dark / Light theme class on <html>
   useEffect(() => {
@@ -242,6 +288,100 @@ export default function App() {
       // ignore
     }
   }, [uiTheme]);
+
+  // Keep desktop split panes cleanly clamped on window resize
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const effectivePaneWidths = useMemo(
+    () => clampPaneWidths(paneWidths.left, paneWidths.right, viewportWidth, "both"),
+    [paneWidths.left, paneWidths.right, viewportWidth],
+  );
+
+  const persistPaneWidths = useCallback((next: { left: number; right: number }) => {
+    try {
+      localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleDividerPointerDown = useCallback(
+    (side: "left" | "right", e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      const cur = clampPaneWidths(
+        latestPaneWidthsRef.current.left,
+        latestPaneWidthsRef.current.right,
+        window.innerWidth,
+        "both",
+      );
+      dividerDragRef.current = {
+        side,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startLeft: cur.left,
+        startRight: cur.right,
+      };
+      setDraggingDivider(side);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    },
+    [],
+  );
+
+  const handleDividerPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dividerDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const next =
+      drag.side === "left"
+        ? clampPaneWidths(drag.startLeft + dx, drag.startRight, window.innerWidth, "left")
+        : clampPaneWidths(drag.startLeft, drag.startRight - dx, window.innerWidth, "right");
+    latestPaneWidthsRef.current = next;
+    setPaneWidths(next);
+  }, []);
+
+  const handleDividerPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dividerDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      dividerDragRef.current = null;
+      setDraggingDivider(null);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      persistPaneWidths(latestPaneWidthsRef.current);
+    },
+    [persistPaneWidths],
+  );
+
+  const handleDividerDoubleClick = useCallback(
+    (side: "left" | "right") => {
+      const cur = latestPaneWidthsRef.current;
+      const next =
+        side === "left"
+          ? clampPaneWidths(DEFAULT_LEFT_PANE_W, cur.right, window.innerWidth, "left")
+          : clampPaneWidths(cur.left, DEFAULT_RIGHT_PANE_W, window.innerWidth, "right");
+      latestPaneWidthsRef.current = next;
+      setPaneWidths(next);
+      persistPaneWidths(next);
+    },
+    [persistPaneWidths],
+  );
 
   // Reactively watch for Desktop WebView bridge
   useEffect(() => {
@@ -256,11 +396,110 @@ export default function App() {
     };
   }, []);
 
-  // Handle GitHub App OAuth `?code=...` callback automatically on page load
+  const notify = useCallback((text: string, tone: ToastTone = "info") => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, text, tone });
+  }, []);
+
+  // Handle OAuth `?code=...` / `?error=...` callbacks on page load:
+  // Disambiguate maimai score hub PKCE OAuth FIRST before falling through to GitHub OAuth.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
+    const oauthError = params.get("error");
+    const hasMshPending = Boolean(sessionStorage.getItem(MSH_OAUTH_STATE_KEY));
+
+    if (hasMshPending && (code || oauthError)) {
+      const returnedState = params.get("state");
+      const isCloudIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY) === "cloud";
+      const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+      window.history.replaceState({}, "", cleanUrl);
+
+      if (oauthError) {
+        clearMshOAuthSession();
+        setCloudAuthLoading(false);
+        const msg =
+          oauthError === "access_denied"
+            ? "已取消 maimai score hub 授权"
+            : `maimai score hub 授权失败: ${params.get("error_description") || oauthError}`;
+        setSaveStatus(msg);
+        notify(msg, "error");
+        return;
+      }
+
+      if (code) {
+        if (isCloudIntent) {
+          setExportInitialView("cloud");
+          setShowExport(true);
+          setCloudAuthLoading(true);
+          setSaveStatus("正在登录云端渲染服务...");
+        } else {
+          setSaveStatus("正在从 maimai score hub 导入 B50 成绩...");
+        }
+
+        exchangeMshOAuthCode(code, returnedState)
+          .then(async ({ accessToken, intent }) => {
+            if (intent === "cloud") {
+              const session = await adapter.exchangeCloudSession(accessToken);
+              localStorage.setItem(MSH_CLOUD_SESSION_KEY, session.token);
+              setCloudToken(session.token);
+              const name = session.user.displayName || session.user.username || "maimai score hub";
+              setSaveStatus(`已登录云端渲染：${name}`);
+              notify(`已登录 maimai score hub（${name}）`, "success");
+              return;
+            }
+
+            // Silent parallel cloud-session exchange (best-effort, non-fatal!)
+            const silentCloudPromise = adapter
+              .exchangeCloudSession(accessToken)
+              .then((session) => {
+                localStorage.setItem(MSH_CLOUD_SESSION_KEY, session.token);
+                setCloudToken(session.token);
+              })
+              .catch(() => {});
+
+            const { data: imported, label } = await fetchMshOAuthB50(accessToken);
+            setData((prev) => {
+              if (!prev) return imported;
+              return {
+                ...imported,
+                settings: prev.settings
+                  ? { ...imported.settings, ...prev.settings }
+                  : imported.settings,
+                theme: prev.theme ? { ...imported.theme, ...prev.theme } : imported.theme,
+                skin: prev.skin ?? imported.skin,
+              };
+            });
+            setSelectedSlideId(null);
+            setSelectedKey("");
+            const okMsg = `已从 maimai score hub 导入 ${label} 的 B50 成绩`;
+            setSaveStatus(okMsg);
+            notify(okMsg, "success");
+            void silentCloudPromise;
+          })
+          .catch((err) => {
+            const errMsg = (err as Error).message || String(err);
+            setSaveStatus(errMsg);
+            notify(errMsg, "error");
+          })
+          .finally(() => {
+            if (isCloudIntent) setCloudAuthLoading(false);
+          });
+        return;
+      }
+    }
+
+    const isGhInstallReturn = params.has("installation_id") || params.has("setup_action");
+
     if (!code) {
+      setGhOAuthLoading(false);
+      if (isGhInstallReturn) {
+        const cleanUrl = `${window.location.origin}${window.location.pathname.replace(/\/auth\/github\/callback$/, "/")}`;
+        window.history.replaceState({}, "", cleanUrl);
+        setExportInitialView("github");
+        setShowExport(true);
+        notify("GitHub App 授权已更新", "success");
+      }
       const savedTok = localStorage.getItem(GH_TOKEN_STORAGE);
       if (savedTok) {
         getGitHubUser(savedTok)
@@ -273,16 +512,27 @@ export default function App() {
     const returnedState = params.get("state");
     const expectedState = sessionStorage.getItem(GH_OAUTH_STATE_KEY);
     sessionStorage.removeItem(GH_OAUTH_STATE_KEY);
+    const shouldOpenExport =
+      isGhInstallReturn || sessionStorage.getItem(GH_OAUTH_OPEN_EXPORT_KEY) === "1";
+    sessionStorage.removeItem(GH_OAUTH_OPEN_EXPORT_KEY);
 
     const redirectUri = adapter.getOAuthRedirectUri();
     const cleanUrl = `${window.location.origin}${window.location.pathname.replace(/\/auth\/github\/callback$/, "/")}`;
     window.history.replaceState({}, "", cleanUrl);
 
+    if (shouldOpenExport) {
+      setExportInitialView("github");
+      setShowExport(true);
+    }
+
     if (expectedState && returnedState && expectedState !== returnedState) {
+      setGhOAuthLoading(false);
       setSaveStatus("GitHub OAuth state 校验失败");
+      notify("GitHub 登录校验失败，请重试", "error");
       return;
     }
 
+    setGhOAuthLoading(true);
     setSaveStatus("正在完成 GitHub 登录...");
     adapter
       .exchangeGitHubOAuth(code, redirectUri)
@@ -296,15 +546,20 @@ export default function App() {
         const user = await getGitHubUser(tok);
         setGhUser(user);
         setSaveStatus(`已连接 @${user.login}`);
-        if (sessionStorage.getItem(GH_OAUTH_OPEN_EXPORT_KEY) === "1") {
-          sessionStorage.removeItem(GH_OAUTH_OPEN_EXPORT_KEY);
-          setShowExport(true);
-        }
+        notify(
+          isGhInstallReturn ? "GitHub App 授权已更新" : `已登录 GitHub @${user.login}`,
+          "success",
+        );
       })
       .catch((err) => {
-        setSaveStatus(`GitHub 登录失败: ${(err as Error).message}`);
+        const msg = `GitHub 登录失败: ${(err as Error).message}`;
+        setSaveStatus(msg);
+        notify(msg, "error");
+      })
+      .finally(() => {
+        setGhOAuthLoading(false);
       });
-  }, [adapter]);
+  }, [adapter, notify]);
 
   const loadSampleData = async () => {
     const sampleUrl = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/sample-b50.json`;
@@ -349,18 +604,61 @@ export default function App() {
     void boot();
   }, []);
 
-  useEffect(() => {
-    if (!data) return;
-    try {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(data));
-      setSaveStatus(`已保存 ${new Date().toLocaleTimeString()}`);
-    } catch {
-      setSaveStatus("存储空间不足");
+  // Debounced localStorage persistence (600ms) + synchronous flush on tab hide/close
+  const flushDraftToStorage = useCallback((updateLabel: boolean) => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
     }
-  }, [data]);
+    if (!draftDirtyRef.current || !latestDataRef.current) return;
+    draftDirtyRef.current = false;
+    try {
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(latestDataRef.current));
+      if (updateLabel) {
+        setSaveStatus(`已保存 ${new Date().toLocaleTimeString()}`);
+      }
+    } catch {
+      if (updateLabel) {
+        setSaveStatus("存储空间不足");
+      }
+    }
+  }, []);
 
-  const entryKey = (e: B50Entry) => `${e.section}_${e.musicId}_${e.chartIndex}`;
+  useEffect(() => {
+    const handleUnload = () => flushDraftToStorage(false);
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flushDraftToStorage(false);
+    };
+    window.addEventListener("beforeunload", handleUnload);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", handleUnload);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      flushDraftToStorage(false);
+    };
+  }, [flushDraftToStorage]);
+
+  useEffect(() => {
+    latestDataRef.current = data;
+    if (!data) return;
+    if (!hydratedRef.current) {
+      hydratedRef.current = true;
+      return;
+    }
+    draftDirtyRef.current = true;
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+    }
+    draftTimerRef.current = window.setTimeout(() => {
+      flushDraftToStorage(true);
+    }, 600);
+  }, [data, flushDraftToStorage]);
+
+  const entryKey = getEntryKey;
   const playbackItems = useMemo(() => (data ? buildPlaybackOrder(data) : []), [data]);
+  const timelineItems = useMemo(() => (data ? buildEditorTimeline(data) : []), [data]);
+  const timelineItemsRef = useRef(timelineItems);
+  timelineItemsRef.current = timelineItems;
 
   const allEntriesInOrder = useMemo(() => {
     if (!data) return [];
@@ -368,12 +666,6 @@ export default function App() {
     const b15 = [...data.b15].sort((a, b) => b.rank - a.rank);
     return [...b35, ...b15];
   }, [data]);
-
-  const filteredList = useMemo(() => {
-    if (leftTab === "b35") return allEntriesInOrder.filter((e) => e.section === "b35");
-    if (leftTab === "b15") return allEntriesInOrder.filter((e) => e.section === "b15");
-    return allEntriesInOrder;
-  }, [allEntriesInOrder, leftTab]);
 
   useEffect(() => {
     if (!data || selectedKey) return;
@@ -388,112 +680,156 @@ export default function App() {
       null
     );
   }, [allEntriesInOrder, selectedKey]);
+  const activeEntryRef = useRef<B50Entry | null>(null);
+  activeEntryRef.current = activeEntry;
+  const selectedSlideIdRef = useRef<string | null>(null);
+  selectedSlideIdRef.current = selectedSlideId;
 
   const activePlayback = useMemo(() => {
     if (!activeEntry) return null;
     return playbackItems.find((p) => entryKey(p.entry) === entryKey(activeEntry)) ?? null;
   }, [activeEntry, playbackItems]);
 
-  const updateEntry = (target: B50Entry, patch: Partial<B50Entry>) => {
+  const updateEntry = useCallback((target: B50Entry, patch: Partial<B50Entry>) => {
+    const targetKey = getEntryKey(target);
+    const listKey = target.section;
     setData((prev) => {
       if (!prev) return prev;
-      const listKey = target.section;
       const updated = prev[listKey].map((item) =>
-        entryKey(item) === entryKey(target) ? { ...item, ...patch } : item,
+        getEntryKey(item) === targetKey ? { ...item, ...patch } : item,
       );
       return { ...prev, [listKey]: updated };
     });
-  };
+  }, []);
 
-  const reorderEntryInSection = (
-    sourceKey: string,
-    targetKey: string,
-    position: "before" | "after",
-  ) => {
-    if (sourceKey === targetKey) return;
+  const handleUpdateSettings = useCallback((patch: Partial<B50RenderSettings>) => {
     setData((prev) => {
       if (!prev) return prev;
-      const source =
-        prev.b35.find((item) => entryKey(item) === sourceKey) ??
-        prev.b15.find((item) => entryKey(item) === sourceKey);
-      const target =
-        prev.b35.find((item) => entryKey(item) === targetKey) ??
-        prev.b15.find((item) => entryKey(item) === targetKey);
-      if (!source || !target || source.section !== target.section) return prev;
-
-      // Visual playlist displays descending rank (#35 -> #1, #15 -> #1)
-      const visualList = [...prev[source.section]].sort((a, b) => b.rank - a.rank);
-      const fromIdx = visualList.findIndex((item) => entryKey(item) === sourceKey);
-      if (fromIdx < 0) return prev;
-      const [moved] = visualList.splice(fromIdx, 1);
-
-      const toIdx = visualList.findIndex((item) => entryKey(item) === targetKey);
-      if (toIdx < 0) return prev;
-      const insertIdx = position === "after" ? toIdx + 1 : toIdx;
-      visualList.splice(insertIdx, 0, moved);
-
-      const total = visualList.length;
-      const renumbered = visualList
-        .map((item, idx) => ({ ...item, rank: total - idx }))
-        .sort((a, b) => a.rank - b.rank);
-
-      return { ...prev, [source.section]: renumbered };
+      return {
+        ...prev,
+        settings: { ...prev.settings, ...patch },
+      };
     });
-  };
+  }, []);
 
-  const updateSlides = (kind: "op" | "ed", next: SlideCardConfig[]) => {
+  const handleReorderTimeline = useCallback(
+    (srcItemId: string, dstItemId: string, position: "before" | "after") => {
+      if (srcItemId === dstItemId) return;
+      setData((prev) => {
+        if (!prev) return prev;
+        const list = buildEditorTimeline(prev);
+        const fromIdx = list.findIndex((it) => it.itemId === srcItemId);
+        if (fromIdx < 0) return prev;
+        const [moved] = list.splice(fromIdx, 1);
+        const toIdx = list.findIndex((it) => it.itemId === dstItemId);
+        if (toIdx < 0) return prev;
+        const insertIdx = position === "after" ? toIdx + 1 : toIdx;
+        list.splice(insertIdx, 0, moved);
+        const nextTimeline: TimelineItemRef[] = list.map((it) => it.ref);
+        return {
+          ...prev,
+          timeline: nextTimeline,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleUpdateSlide = useCallback(
+    (slideId: string, updater: (prev: SlideCardConfig) => SlideCardConfig) => {
+      setData((prev) => {
+        if (!prev) return prev;
+        const slides = (prev.slides ?? []).map((s) =>
+          s.id === slideId ? updater(s) : s,
+        );
+        return { ...prev, slides };
+      });
+    },
+    [],
+  );
+
+  const handleSelectSong = useCallback((key: string) => {
+    setSelectedSlideId(null);
+    setSelectedKey(key);
+  }, []);
+
+  const handleSelectSlide = useCallback((slideId: string) => {
+    setSelectedSlideId(slideId);
+  }, []);
+
+  const handleAddTextSlide = useCallback(() => {
+    const newSlide = createDefaultTextSlide();
+    const newId = newSlide.id!;
     setData((prev) => {
       if (!prev) return prev;
-      return kind === "op" ? { ...prev, opSlides: next } : { ...prev, edSlides: next };
+      const curItems = buildEditorTimeline(prev);
+      const curSelectedItemId = selectedSlideIdRef.current
+        ? `slide:${selectedSlideIdRef.current}`
+        : activeEntryRef.current
+          ? `song:${getEntryKey(activeEntryRef.current)}`
+          : null;
+      const curIdx = curSelectedItemId
+        ? curItems.findIndex((it) => it.itemId === curSelectedItemId)
+        : -1;
+      const refs: TimelineItemRef[] = curItems.map((it) => it.ref);
+      const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+      refs.splice(insertAt, 0, { type: "slide", slideId: newId });
+      return {
+        ...prev,
+        slides: [...(prev.slides ?? []), newSlide],
+        timeline: refs,
+      };
     });
-  };
+    setSelectedSlideId(newId);
+  }, []);
+
+  const handleDeleteSlide = useCallback((slideId: string) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextSlides = (prev.slides ?? []).filter((s) => s.id !== slideId);
+      const nextTimeline = (prev.timeline ?? []).filter(
+        (ref) => !(ref.type === "slide" && ref.slideId === slideId),
+      );
+      return {
+        ...prev,
+        slides: nextSlides,
+        timeline: nextTimeline,
+      };
+    });
+    setSelectedSlideId((prev) => (prev === slideId ? null : prev));
+  }, []);
+
+  const handleToggleHidden = useCallback(
+    (entry: B50Entry) => {
+      updateEntry(entry, { hidden: !entry.hidden });
+    },
+    [updateEntry],
+  );
+
+  const handleChangeClipStart = useCallback(
+    (sec: number | undefined) => {
+      if (activeEntryRef.current) {
+        updateEntry(activeEntryRef.current, { clipStartSec: sec });
+      }
+    },
+    [updateEntry],
+  );
+
+  const handleCommitComment = useCallback(
+    (nextComment: string) => {
+      if (activeEntryRef.current) {
+        updateEntry(activeEntryRef.current, { comment: nextComment });
+      }
+    },
+    [updateEntry],
+  );
 
   const clearCustomSkin = () => {
     customSkinCleanupRef.current?.();
     customSkinCleanupRef.current = null;
     setCustomSkin(null);
     setCustomSkinZip(null);
-    setSkinError("");
     setSkinVersion((v) => v + 1);
-  };
-
-  const handleLoadSkinZipFile = async (file: File) => {
-    if (!file.name.toLowerCase().endsWith(".zip")) {
-      setSkinError("请拖入或选择 .zip 格式的 Skin Pack v1 皮肤包");
-      return;
-    }
-    setSkinError("");
-    try {
-      const loaded = await loadSkinZipFromBlob(file, file.name);
-      customSkinCleanupRef.current?.();
-      customSkinCleanupRef.current = loaded.cleanup;
-      setCustomSkin(loaded);
-      setCustomSkinZip({
-        name: file.name,
-        blob: file,
-        skinId: loaded.manifest.id,
-        skinName: loaded.manifest.name,
-      });
-      setSkinVersion((v) => v + 1);
-      setData((prev) => (prev ? { ...prev, skin: { id: loaded.manifest.id } } : prev));
-      setSaveStatus(`已加载皮肤：${loaded.manifest.name}`);
-    } catch (err) {
-      setSkinError((err as Error).message || String(err));
-    }
-  };
-
-  const handleDownloadSkinTemplate = async () => {
-    try {
-      const blob = await generateSkinTemplateZip();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "skin-template.zip";
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setSkinError(`生成模板失败: ${(err as Error).message}`);
-    }
   };
 
   // Hydrate built-in skin static assets (maigen-prism, scorehub-card, maigen-circle)
@@ -513,6 +849,29 @@ export default function App() {
       cancelled = true;
     };
   }, [activeBuiltinSkinId]);
+
+  const activeSlide = useMemo(() => {
+    if (!selectedSlideId || !data) return null;
+    return (data.slides ?? []).find((s) => s.id === selectedSlideId) ?? null;
+  }, [selectedSlideId, data]);
+
+  const activeSlidePreview = useMemo(
+    () => (activeSlide ? { kind: "op" as const, slide: activeSlide } : null),
+    [activeSlide],
+  );
+
+  const activeSongKey = activeEntry ? entryKey(activeEntry) : null;
+
+  useEffect(() => {
+    setClipDurationDraft(null);
+  }, [activeSongKey, data?.settings.clipDurationSec]);
+
+  // Auto-dismiss unified site-wide toast banner
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   if (!data) {
     return (
@@ -536,359 +895,19 @@ export default function App() {
     customSkin?.assets ??
     (builtinBundle?.id === activeSkinId ? builtinBundle.assets : EMPTY_SKIN_ASSETS);
 
-  const activeSlidePreview = previewSlideTarget
-    ? {
-        kind: previewSlideTarget.kind,
-        slide:
-          previewSlideTarget.index < 0
-            ? null
-            : (previewSlideTarget.kind === "op" ? data.opSlides : data.edSlides)?.[
-                previewSlideTarget.index
-              ] ?? null,
-      }
-    : null;
-
   // === Reusable Panel Sections ===
-
-  const renderTrackList = (onPickSong?: () => void) => (
-    <div className="flex h-full flex-col min-h-0">
-      <div className="border-b border-border p-2.5 shrink-0">
-        <Tabs value={leftTab} onValueChange={(v) => setLeftTab(v as LeftTab)}>
-          <TabsList>
-            <TabsTrigger value="all">全部({allEntriesInOrder.length})</TabsTrigger>
-            <TabsTrigger value="b35">B35({data.b35.length})</TabsTrigger>
-            <TabsTrigger value="b15">B15({data.b15.length})</TabsTrigger>
-            <TabsTrigger value="oped">OP / ED</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {leftTab === "oped" ? (
-          <>
-            <button
-              type="button"
-              className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer ${
-                previewSlideTarget?.kind === "op" && previewSlideTarget.index === -1
-                  ? "border-[var(--border-strong)] bg-accent"
-                  : "border-transparent hover:bg-secondary"
-              }`}
-              onClick={() => {
-                setPreviewSlideTarget({ kind: "op", index: -1 });
-                setRightTab("oped");
-              }}
-            >
-              <div className="text-xs font-semibold">默认开场总览卡片</div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span>50 曲绘墙</span>
-                <span>{data.user.displayName}</span>
-                <span className="font-mono font-semibold text-amber-500">
-                  Rating {data.user.rating}
-                </span>
-              </div>
-            </button>
-            {(data.opSlides ?? []).map((s, i) => (
-              <button
-                key={`op_${i}`}
-                type="button"
-                className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer ${
-                  previewSlideTarget?.kind === "op" && previewSlideTarget.index === i
-                    ? "border-[var(--border-strong)] bg-accent"
-                    : "border-transparent hover:bg-secondary"
-                }`}
-                onClick={() => {
-                  setPreviewSlideTarget({ kind: "op", index: i });
-                  setRightTab("oped");
-                }}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                    OP #{i + 1}
-                  </Badge>
-                  <span className="truncate">{s.title || "未命名"}</span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">{s.durationSec}s</div>
-              </button>
-            ))}
-            {(data.edSlides ?? []).map((s, i) => (
-              <button
-                key={`ed_${i}`}
-                type="button"
-                className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer ${
-                  previewSlideTarget?.kind === "ed" && previewSlideTarget.index === i
-                    ? "border-[var(--border-strong)] bg-accent"
-                    : "border-transparent hover:bg-secondary"
-                }`}
-                onClick={() => {
-                  setPreviewSlideTarget({ kind: "ed", index: i });
-                  setRightTab("oped");
-                }}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                    ED #{i + 1}
-                  </Badge>
-                  <span className="truncate">{s.title || "未命名"}</span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">{s.durationSec}s</div>
-              </button>
-            ))}
-          </>
-        ) : (
-          filteredList.map((entry) => {
-            const k = entryKey(entry);
-            const isSelected = !previewSlideTarget && activeEntry && entryKey(activeEntry) === k;
-            const rankBadge = getRankBadgeKey(entry.achievement);
-            const fcBadge = getFcBadgeKey(entry.fc);
-            const fsBadge = getFsBadgeKey(entry.fs);
-            const isSyncOnly = (entry.fs ?? "").toLowerCase() === "sync";
-            const isDraggingThis = draggingKey === k;
-            const dropPos = dragOverState?.key === k ? dragOverState.position : null;
-            const draggingEntry = draggingKey
-              ? allEntriesInOrder.find((item) => entryKey(item) === draggingKey) ?? null
-              : null;
-            const canDropHere = Boolean(draggingEntry && draggingEntry.section === entry.section);
-
-            return (
-              <div
-                key={k}
-                draggable
-                data-testid={`song-item-${k}`}
-                data-song-key={k}
-                data-section={entry.section}
-                data-rank={entry.rank}
-                role="button"
-                tabIndex={0}
-                onDragStart={(e) => {
-                  setDraggingKey(k);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", k);
-                }}
-                onDragOver={(e) => {
-                  if (!canDropHere || draggingKey === k) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos: "before" | "after" =
-                    e.clientY - rect.top < rect.height / 2 ? "before" : "after";
-                  if (dragOverState?.key !== k || dragOverState.position !== pos) {
-                    setDragOverState({ key: k, position: pos });
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverState?.key === k) {
-                    setDragOverState(null);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const srcKey = draggingKey || e.dataTransfer.getData("text/plain");
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos: "before" | "after" =
-                    dragOverState?.key === k
-                      ? dragOverState.position
-                      : e.clientY - rect.top < rect.height / 2
-                        ? "before"
-                        : "after";
-                  if (srcKey && srcKey !== k) {
-                    reorderEntryInSection(srcKey, k, pos);
-                  }
-                  setDraggingKey(null);
-                  setDragOverState(null);
-                }}
-                onDragEnd={() => {
-                  setDraggingKey(null);
-                  setDragOverState(null);
-                }}
-                onClick={() => {
-                  setPreviewSlideTarget(null);
-                  setSelectedKey(k);
-                  onPickSong?.();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    setPreviewSlideTarget(null);
-                    setSelectedKey(k);
-                    onPickSong?.();
-                  }
-                }}
-                className={`group relative flex items-center gap-1.5 rounded-lg border px-1.5 py-1.5 transition-colors cursor-pointer select-none ${
-                  isSelected
-                    ? "border-[var(--border-strong)] bg-accent"
-                    : "border-transparent hover:bg-secondary"
-                } ${entry.hidden ? "opacity-45" : ""} ${isDraggingThis ? "opacity-40 scale-[0.99]" : ""}`}
-              >
-                {dropPos === "before" && (
-                  <div className="pointer-events-none absolute -top-0.5 left-1.5 right-1.5 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
-                )}
-                {dropPos === "after" && (
-                  <div className="pointer-events-none absolute -bottom-0.5 left-1.5 right-1.5 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
-                )}
-                <span
-                  className="shrink-0 text-muted-foreground/45 group-hover:text-muted-foreground cursor-grab active:cursor-grabbing"
-                  title="拖拽调整同区播放顺序"
-                  aria-hidden="true"
-                >
-                  <GripVertical className="h-3.5 w-3.5" />
-                </span>
-                <img
-                  className="h-9 w-9 shrink-0 rounded-md bg-secondary object-cover"
-                  loading="lazy"
-                  draggable={false}
-                  src={adapter.getCoverUrl(entry.lxnsMusicId)}
-                  alt=""
-                  onError={(e) => {
-                    const img = e.currentTarget;
-                    if (img.dataset.fallbackStep === "2") return;
-                    if (!img.dataset.fallbackStep) {
-                      img.dataset.fallbackStep = "1";
-                      img.src = `https://assets.lxns.net/maimai/jacket/${entry.lxnsMusicId}.png`;
-                    } else {
-                      img.dataset.fallbackStep = "2";
-                      img.src = `https://www.diving-fish.com/covers/${entry.musicId.padStart(5, "0")}.png`;
-                    }
-                  }}
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <span className="truncate text-xs font-semibold text-foreground leading-tight">
-                      {entry.title}
-                    </span>
-                    {entry.comment?.trim() && (
-                      <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[9px] leading-3.5">
-                        评语
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1 flex-nowrap overflow-hidden">
-                    <span
-                      className={`inline-flex shrink-0 items-center rounded px-1 py-0 text-[10px] font-semibold leading-4 border ${
-                        entry.section === "b15"
-                          ? "border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-400"
-                          : "border-pink-500/35 bg-pink-500/15 text-pink-600 dark:text-pink-400"
-                      }`}
-                    >
-                      {entry.section.toUpperCase()} #{entry.rank}
-                    </span>
-                    <span
-                      className={`inline-flex shrink-0 items-center rounded px-1 py-0 text-[10px] font-mono font-bold leading-4 ${getDifficultyBadgeClass(
-                        entry.chartIndex,
-                      )}`}
-                    >
-                      {entry.detailLevel.toFixed(1)}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center rounded border border-amber-500/35 bg-amber-500/15 px-1 py-0 text-[10px] font-mono font-semibold leading-4 text-amber-600 dark:text-amber-400">
-                      {entry.rating}
-                    </span>
-                    <img
-                      src={`${BADGE_ASSET_BASE}/${rankBadge}.png`}
-                      alt={rankBadge}
-                      data-testid="badge-rank"
-                      draggable={false}
-                      className="h-[15px] w-auto shrink-0 object-contain"
-                    />
-                    {fcBadge && (
-                      <img
-                        src={`${BADGE_ASSET_BASE}/${fcBadge}.png`}
-                        alt={fcBadge}
-                        data-testid="badge-fc"
-                        draggable={false}
-                        className="h-[15px] w-auto shrink-0 object-contain"
-                      />
-                    )}
-                    {fsBadge && (
-                      <img
-                        src={`${BADGE_ASSET_BASE}/${fsBadge}.png`}
-                        alt={fsBadge}
-                        data-testid="badge-fs"
-                        draggable={false}
-                        className="h-[15px] w-auto shrink-0 object-contain"
-                      />
-                    )}
-                    {isSyncOnly && (
-                      <span className="inline-flex shrink-0 items-center rounded border border-sky-500/35 bg-sky-500/15 px-1 py-0 text-[9px] font-semibold leading-3.5 text-sky-500">
-                        SYNC
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div
-                  className="shrink-0 opacity-60 group-hover:opacity-100"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
-                    title={entry.hidden ? "在视频中显示" : "在视频中隐藏此曲"}
-                    onClick={() => updateEntry(entry, { hidden: !entry.hidden })}
-                  >
-                    {entry.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </div>
-  );
 
   const renderSongInspector = () =>
     activeEntry ? (
       <div className="space-y-3.5">
-        <div className="rounded-lg border border-border bg-secondary p-3 space-y-1.5">
-          <div className="truncate text-xs font-semibold text-foreground">{activeEntry.title}</div>
-          <div className="flex flex-wrap items-center gap-1 text-[11px]">
-            <span
-              className={`inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold leading-4 border ${
-                activeEntry.section === "b15"
-                  ? "border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-400"
-                  : "border-pink-500/35 bg-pink-500/15 text-pink-600 dark:text-pink-400"
-              }`}
-            >
-              {activeEntry.section.toUpperCase()} #{activeEntry.rank}
-            </span>
-            <span
-              className={`inline-flex items-center rounded px-1 py-0 text-[10px] font-mono font-bold leading-4 ${getDifficultyBadgeClass(
-                activeEntry.chartIndex,
-              )}`}
-            >
-              {activeEntry.detailLevel.toFixed(1)}
-            </span>
-            <span className="font-mono text-[11px] font-semibold text-foreground">{activeEntry.score}</span>
-            <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/15 px-1 py-0 text-[10px] font-mono font-semibold leading-4 text-amber-600 dark:text-amber-400">
-              {activeEntry.rating}
-            </span>
-            <img
-              src={`${BADGE_ASSET_BASE}/${getRankBadgeKey(activeEntry.achievement)}.png`}
-              alt={getRankBadgeKey(activeEntry.achievement)}
-              className="h-[15px] w-auto shrink-0 object-contain"
-            />
-            {getFcBadgeKey(activeEntry.fc) && (
-              <img
-                src={`${BADGE_ASSET_BASE}/${getFcBadgeKey(activeEntry.fc)}.png`}
-                alt={getFcBadgeKey(activeEntry.fc) ?? ""}
-                className="h-[15px] w-auto shrink-0 object-contain"
-              />
-            )}
-            {getFsBadgeKey(activeEntry.fs) && (
-              <img
-                src={`${BADGE_ASSET_BASE}/${getFsBadgeKey(activeEntry.fs)}.png`}
-                alt={getFsBadgeKey(activeEntry.fs) ?? ""}
-                className="h-[15px] w-auto shrink-0 object-contain"
-              />
-            )}
-          </div>
-        </div>
-
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-muted-foreground">起点秒数（留空自动）</label>
+            <label className="text-[11px] font-medium text-muted-foreground">起点</label>
             <Input
               type="number"
               step="0.5"
               min="0"
-              placeholder="自动高潮"
+              placeholder="自动裁剪"
               value={activeEntry.clipStartSec ?? ""}
               onChange={(e) =>
                 updateEntry(activeEntry, {
@@ -898,38 +917,117 @@ export default function App() {
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-muted-foreground">单曲时长 (秒)</label>
+            <label className="text-[11px] font-medium text-muted-foreground">时长（秒）</label>
             <Input
               type="number"
               step="1"
               min="4"
               max="30"
-              placeholder={String(settings.clipDurationSec)}
-              value={activeEntry.clipDurationSec ?? ""}
-              onChange={(e) =>
-                updateEntry(activeEntry, {
-                  clipDurationSec: e.target.value === "" ? undefined : Number(e.target.value),
-                })
-              }
+              data-testid="song-clip-duration-input"
+              value={clipDurationDraft ?? String(activeEntry.clipDurationSec ?? settings.clipDurationSec)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setClipDurationDraft(raw);
+                if (raw.trim() === "") return;
+                const parsed = Number(raw);
+                if (!Number.isFinite(parsed)) return;
+                if (parsed >= 4 && parsed <= 30) {
+                  updateEntry(activeEntry, {
+                    clipDurationSec: parsed === settings.clipDurationSec ? undefined : parsed,
+                  });
+                }
+              }}
+              onBlur={() => {
+                if (clipDurationDraft !== null) {
+                  if (clipDurationDraft.trim() === "") {
+                    updateEntry(activeEntry, { clipDurationSec: undefined });
+                  } else {
+                    const parsed = Number(clipDurationDraft);
+                    if (Number.isFinite(parsed)) {
+                      const clamped = Math.min(30, Math.max(4, parsed));
+                      updateEntry(activeEntry, {
+                        clipDurationSec: clamped === settings.clipDurationSec ? undefined : clamped,
+                      });
+                    }
+                  }
+                  setClipDurationDraft(null);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.currentTarget.blur();
+                }
+              }}
             />
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-            <span>心得体会 / 单曲评语（实时上屏）</span>
-            <span className="font-mono">{activeEntry.comment?.length || 0} 字</span>
+        <BufferedCommentField
+          syncKey={entryKey(activeEntry)}
+          value={activeEntry.comment ?? ""}
+          onCommit={handleCommitComment}
+        />
+
+        <div
+          className="space-y-2 rounded-lg border border-border bg-secondary p-3"
+          data-testid="comment-font-size-control"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-muted-foreground">评语字号</span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                min={12}
+                max={96}
+                step={1}
+                aria-label="评语字号"
+                data-testid="comment-font-size-input"
+                value={commentFontDraft ?? String(theme.commentFontSize ?? 22)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setCommentFontDraft(raw);
+                  if (raw.trim() === "") return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  if (parsed >= 12 && parsed <= 96) {
+                    setData({ ...data, theme: { ...theme, commentFontSize: Math.round(parsed) } });
+                  }
+                }}
+                onBlur={() => {
+                  if (commentFontDraft !== null) {
+                    const parsed = Number(commentFontDraft);
+                    if (Number.isFinite(parsed) && commentFontDraft.trim() !== "") {
+                      const clamped = Math.min(96, Math.max(12, Math.round(parsed)));
+                      setData({ ...data, theme: { ...theme, commentFontSize: clamped } });
+                    }
+                    setCommentFontDraft(null);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="h-6 w-14 rounded-[4px] border border-input bg-background px-1.5 text-right font-mono text-[11px] font-semibold tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+              <span className="font-mono text-[11px] text-muted-foreground">px</span>
+            </div>
           </div>
-          <Textarea
-            placeholder="例如：尾杀交互终于糊过去了！个人最爽的一张 14+ 谱面..."
-            value={activeEntry.comment ?? ""}
-            onChange={(e) => updateEntry(activeEntry, { comment: e.target.value })}
+          <Slider
+            min={14}
+            max={80}
+            step={1}
+            value={[Math.min(80, Math.max(14, theme.commentFontSize ?? 22))]}
+            onValueChange={([v]) => {
+              setCommentFontDraft(null);
+              setData({ ...data, theme: { ...theme, commentFontSize: v } });
+            }}
           />
         </div>
 
         <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-muted-foreground">单曲流速覆盖</span>
+            <span className="font-medium text-muted-foreground">note 流速</span>
             <span className="font-mono font-semibold text-foreground">
               {(activeEntry.hiSpeed ?? settings.hiSpeed).toFixed(2)}
             </span>
@@ -944,7 +1042,7 @@ export default function App() {
         </div>
 
         <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2.5 text-xs">
-          <span>在成品视频中隐藏此曲</span>
+          <span>隐藏此曲</span>
           <Switch
             checked={Boolean(activeEntry.hidden)}
             onCheckedChange={(checked) => updateEntry(activeEntry, { hidden: checked })}
@@ -955,10 +1053,7 @@ export default function App() {
 
   const renderSkinInspector = () => (
     <div className="space-y-3.5">
-      <div className="space-y-2">
-        <div className="text-[11px] font-medium text-muted-foreground">
-          选择内置皮肤（即时切换 16:9 画布）
-        </div>
+      <div className="space-y-2.5" data-testid="skin-selector-list">
         {FLAGSHIP_SKINS.map((preset) => {
           const active = !customSkin && activeSkinId === preset.id;
           return (
@@ -966,10 +1061,10 @@ export default function App() {
               key={preset.id}
               type="button"
               data-testid={`skin-card-${preset.id}`}
-              className={`w-full text-left rounded-lg border p-3 transition-colors cursor-pointer flex items-start justify-between gap-2.5 ${
+              className={`group w-full overflow-hidden rounded-lg border text-left transition-all cursor-pointer ${
                 active
-                  ? "border-foreground bg-accent"
-                  : "border-border bg-secondary hover:bg-accent/70"
+                  ? "border-foreground ring-1 ring-foreground/25 bg-accent"
+                  : "border-border bg-secondary/60 hover:border-[var(--border-strong)] hover:bg-secondary"
               }`}
               onClick={() => {
                 clearCustomSkin();
@@ -980,514 +1075,31 @@ export default function App() {
                 });
               }}
             >
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">{preset.name}</span>
-                  <Badge variant="outline">{preset.badge}</Badge>
-                </div>
-                <div className="text-[11px] leading-snug text-muted-foreground">{preset.subtitle}</div>
-                <div className="flex items-center gap-1 pt-0.5">
-                  {preset.colors.map((c) => (
-                    <span
-                      key={c}
-                      className="h-2.5 w-2.5 rounded-full border border-white/25"
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
+              <div className="relative aspect-video w-full overflow-hidden bg-zinc-900">
+                <img
+                  src={`${import.meta.env.BASE_URL}skins/previews/${preset.id}.webp`}
+                  alt={preset.name}
+                  draggable={false}
+                  loading="lazy"
+                  data-testid={`skin-preview-${preset.id}`}
+                  className="block h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                />
               </div>
-              <span
-                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                  active
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-[var(--border-strong)]"
-                }`}
-              >
-                {active && <Check className="h-2.5 w-2.5" />}
-              </span>
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                <span className="truncate text-xs font-semibold text-foreground">{preset.name}</span>
+                <span
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                    active
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-[var(--border-strong)]"
+                  }`}
+                >
+                  {active && <Check className="h-2.5 w-2.5" />}
+                </span>
+              </div>
             </button>
           );
         })}
-      </div>
-
-      {/* Custom .zip Skin Pack Drag & Drop */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-muted-foreground">自定义皮肤包 (.zip)</span>
-          <Button variant="outline" size="sm" onClick={handleDownloadSkinTemplate}>
-            <Package className="h-3 w-3" />
-            下载皮肤模板
-          </Button>
-        </div>
-
-        {skinError && (
-          <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
-            {skinError}
-          </div>
-        )}
-
-        {customSkin && (
-          <div className="space-y-1.5 rounded-lg border border-foreground bg-accent p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <FileArchive className="h-3.5 w-3.5 shrink-0 text-foreground" />
-                <strong className="truncate text-xs">{customSkin.manifest.name}</strong>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6"
-                onClick={() => {
-                  clearCustomSkin();
-                  setData({ ...data, skin: { id: resolveBuiltinSkinId(theme.preset) } });
-                }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-            <div className="text-[11px] text-muted-foreground">
-              {customSkin.sourceLabel} / 已热加载 {customSkin.loadedAssetCount} 项素材
-              {customSkin.loadedFonts.length > 0 ? `（含 ${customSkin.loadedFonts.length} 份字体）` : ""}
-            </div>
-          </div>
-        )}
-
-        <label
-          className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-4 text-center cursor-pointer transition-colors ${
-            skinDragging
-              ? "border-foreground bg-accent"
-              : "border-[var(--border-strong)] bg-secondary/60 hover:bg-secondary"
-          }`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setSkinDragging(true);
-          }}
-          onDragLeave={() => setSkinDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setSkinDragging(false);
-            const file = e.dataTransfer.files?.[0];
-            if (file) void handleLoadSkinZipFile(file);
-          }}
-        >
-          <FileArchive className="h-5 w-5 text-muted-foreground" />
-          <div className="text-xs font-medium text-foreground">拖入 .zip 皮肤包，或点击选择</div>
-          <div className="text-[11px] text-muted-foreground">
-            本地 JSZip 解压 / 60fps 实时预览 / 支持自定义字体与贴图
-          </div>
-          <input
-            type="file"
-            accept=".zip,application/zip"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleLoadSkinZipFile(file);
-              e.currentTarget.value = "";
-            }}
-          />
-        </label>
-      </div>
-
-      {/* Style fine-tuning */}
-      <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="font-medium text-muted-foreground">评语字号</span>
-          <span className="font-mono font-semibold">{theme.commentFontSize ?? 22}px</span>
-        </div>
-        <Slider
-          min={16}
-          max={30}
-          step={1}
-          value={[theme.commentFontSize ?? 22]}
-          onValueChange={([v]) => setData({ ...data, theme: { ...theme, commentFontSize: v } })}
-        />
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>显示 DX 分数与星级</span>
-          <Switch
-            checked={theme.showDxScore !== false}
-            onCheckedChange={(v) => setData({ ...data, theme: { ...theme, showDxScore: v } })}
-          />
-        </div>
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>显示谱师 (Notes Designer)</span>
-          <Switch
-            checked={theme.showCharter !== false}
-            onCheckedChange={(v) => setData({ ...data, theme: { ...theme, showCharter: v } })}
-          />
-        </div>
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>显示底部进度条</span>
-          <Switch
-            checked={theme.showProgressBar !== false}
-            onCheckedChange={(v) => setData({ ...data, theme: { ...theme, showProgressBar: v } })}
-          />
-        </div>
-      </div>
-    </div>
-  );
-
-  const renderOpEdInspector = () => (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-muted-foreground">片头幻灯片 (OP)</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const next = [
-                ...(data.opSlides ?? []),
-                {
-                  title: `${data.user.displayName} 的舞萌 B50`,
-                  subtitle: `DX RATING ${data.user.rating}`,
-                  body: "记录 2026 年度推分历程，感谢收看！",
-                  durationSec: 5,
-                },
-              ];
-              updateSlides("op", next);
-              setPreviewSlideTarget({ kind: "op", index: next.length - 1 });
-            }}
-          >
-            <Plus className="h-3 w-3" /> 添加 OP 页
-          </Button>
-        </div>
-
-        {(data.opSlides ?? []).length === 0 && (
-          <div className="rounded-lg border border-border bg-secondary px-3 py-2 text-xs text-muted-foreground">
-            未添加自定义 OP 时，默认使用 5 秒开场总览卡片。
-          </div>
-        )}
-
-        {(data.opSlides ?? []).map((slide, idx) => (
-          <div key={idx} className="space-y-2 rounded-lg border border-border bg-secondary p-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold">OP #{idx + 1}</span>
-              <div className="flex gap-1">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPreviewSlideTarget({ kind: "op", index: idx })}
-                >
-                  预览
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => {
-                    updateSlides(
-                      "op",
-                      (data.opSlides ?? []).filter((_, i) => i !== idx),
-                    );
-                    setPreviewSlideTarget(null);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-            <Input
-              placeholder="主标题"
-              value={slide.title}
-              onChange={(e) => {
-                const next = [...(data.opSlides ?? [])];
-                next[idx] = { ...slide, title: e.target.value };
-                updateSlides("op", next);
-              }}
-            />
-            <Input
-              placeholder="副标题"
-              value={slide.subtitle ?? ""}
-              onChange={(e) => {
-                const next = [...(data.opSlides ?? [])];
-                next[idx] = { ...slide, subtitle: e.target.value };
-                updateSlides("op", next);
-              }}
-            />
-            <Textarea
-              className="min-h-[56px]"
-              placeholder="正文内容"
-              value={slide.body ?? ""}
-              onChange={(e) => {
-                const next = [...(data.opSlides ?? [])];
-                next[idx] = { ...slide, body: e.target.value };
-                updateSlides("op", next);
-              }}
-            />
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-muted-foreground">
-                <span>持续时长</span>
-                <span className="font-mono">{slide.durationSec}s</span>
-              </div>
-              <Slider
-                min={2}
-                max={12}
-                step={1}
-                value={[slide.durationSec]}
-                onValueChange={([v]) => {
-                  const next = [...(data.opSlides ?? [])];
-                  next[idx] = { ...slide, durationSec: v };
-                  updateSlides("op", next);
-                }}
-              />
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-muted-foreground">片尾幻灯片 (ED)</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const next = [
-                ...(data.edSlides ?? []),
-                {
-                  title: "感谢观看！",
-                  subtitle: `下个目标：Rating ${Math.ceil((data.user.rating + 100) / 100) * 100}`,
-                  body: "欢迎一键三连，评论区交流推分心得～",
-                  durationSec: 5,
-                },
-              ];
-              updateSlides("ed", next);
-              setPreviewSlideTarget({ kind: "ed", index: next.length - 1 });
-            }}
-          >
-            <Plus className="h-3 w-3" /> 添加 ED 页
-          </Button>
-        </div>
-
-        {(data.edSlides ?? []).map((slide, idx) => (
-          <div key={idx} className="space-y-2 rounded-lg border border-border bg-secondary p-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold">ED #{idx + 1}</span>
-              <div className="flex gap-1">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPreviewSlideTarget({ kind: "ed", index: idx })}
-                >
-                  预览
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => {
-                    updateSlides(
-                      "ed",
-                      (data.edSlides ?? []).filter((_, i) => i !== idx),
-                    );
-                    setPreviewSlideTarget(null);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-            <Input
-              placeholder="主标题"
-              value={slide.title}
-              onChange={(e) => {
-                const next = [...(data.edSlides ?? [])];
-                next[idx] = { ...slide, title: e.target.value };
-                updateSlides("ed", next);
-              }}
-            />
-            <Textarea
-              className="min-h-[56px]"
-              placeholder="片尾正文"
-              value={slide.body ?? ""}
-              onChange={(e) => {
-                const next = [...(data.edSlides ?? [])];
-                next[idx] = { ...slide, body: e.target.value };
-                updateSlides("ed", next);
-              }}
-            />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-
-  const renderEngineInspector = () => (
-    <div className="space-y-3.5">
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="space-y-1.5">
-          <label className="text-[11px] font-medium text-muted-foreground">分辨率</label>
-          <Select
-            value={settings.height <= 720 ? "720p" : "1080p"}
-            onValueChange={(v) =>
-              setData({
-                ...data,
-                settings: {
-                  ...settings,
-                  width: v === "720p" ? 1280 : 1920,
-                  height: v === "720p" ? 720 : 1080,
-                },
-              })
-            }
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="1080p">1080p (1920×1080)</SelectItem>
-              <SelectItem value="720p">720p (1280×720)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-1.5">
-          <label className="text-[11px] font-medium text-muted-foreground">帧率</label>
-          <Select
-            value={String(settings.fps)}
-            onValueChange={(v) => setData({ ...data, settings: { ...settings, fps: Number(v) } })}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="60">60 fps</SelectItem>
-              <SelectItem value="30">30 fps</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
-        <div className="flex justify-between text-[11px]">
-          <span className="font-medium text-muted-foreground">全局流速 (hiSpeed)</span>
-          <span className="font-mono font-semibold">{settings.hiSpeed}</span>
-        </div>
-        <Slider
-          min={4}
-          max={9.5}
-          step={0.25}
-          value={[settings.hiSpeed]}
-          onValueChange={([v]) => setData({ ...data, settings: { ...settings, hiSpeed: v } })}
-        />
-      </div>
-
-      <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
-        <div className="flex justify-between text-[11px]">
-          <span className="font-medium text-muted-foreground">默认单曲时长</span>
-          <span className="font-mono font-semibold">{settings.clipDurationSec}s</span>
-        </div>
-        <Slider
-          min={6}
-          max={20}
-          step={1}
-          value={[settings.clipDurationSec]}
-          onValueChange={([v]) =>
-            setData({ ...data, settings: { ...settings, clipDurationSec: v } })
-          }
-        />
-      </div>
-
-      <div className="space-y-1.5">
-        <label className="text-[11px] font-medium text-muted-foreground">谱面镜像</label>
-        <Select
-          value={settings.mirrorMode ?? "none"}
-          onValueChange={(v) =>
-            setData({
-              ...data,
-              settings: { ...settings, mirrorMode: v as MirrorModeOption },
-            })
-          }
-        >
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="none">关闭（原谱）</SelectItem>
-            <SelectItem value="horizontal">左右镜像</SelectItem>
-            <SelectItem value="vertical">上下镜像</SelectItem>
-            <SelectItem value="rotate180">旋转 180°</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1.5 rounded-lg border border-border bg-secondary p-2.5">
-          <div className="flex justify-between text-[11px]">
-            <span className="text-muted-foreground">原曲音量</span>
-            <span className="font-mono">{Math.round(settings.musicVolume * 100)}%</span>
-          </div>
-          <Slider
-            min={0}
-            max={1}
-            step={0.05}
-            value={[settings.musicVolume]}
-            onValueChange={([v]) => setData({ ...data, settings: { ...settings, musicVolume: v } })}
-          />
-        </div>
-        <div className="space-y-1.5 rounded-lg border border-border bg-secondary p-2.5">
-          <div className="flex justify-between text-[11px]">
-            <span className="text-muted-foreground">打击音</span>
-            <span className="font-mono">{Math.round(settings.sfxVolume * 100)}%</span>
-          </div>
-          <Slider
-            min={0}
-            max={1}
-            step={0.05}
-            value={[settings.sfxVolume]}
-            onValueChange={([v]) => setData({ ...data, settings: { ...settings, sfxVolume: v } })}
-          />
-        </div>
-      </div>
-
-      <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
-        <div className="flex justify-between text-[11px]">
-          <span className="font-medium text-muted-foreground">音频偏移校准 (musicOffsetMs)</span>
-          <span className="font-mono font-semibold">
-            {(settings.musicOffsetMs ?? 0) > 0
-              ? `+${settings.musicOffsetMs}`
-              : settings.musicOffsetMs ?? 0}
-            ms
-          </span>
-        </div>
-        <Slider
-          min={-200}
-          max={200}
-          step={5}
-          value={[settings.musicOffsetMs ?? 0]}
-          onValueChange={([v]) =>
-            setData({
-              ...data,
-              settings: { ...settings, musicOffsetMs: v },
-            })
-          }
-        />
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>Touch 烟花特效</span>
-          <Switch
-            checked={settings.showFireworks !== false}
-            onCheckedChange={(v) => setData({ ...data, settings: { ...settings, showFireworks: v } })}
-          />
-        </div>
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>打击光效</span>
-          <Switch
-            checked={settings.showHitEffect !== false}
-            onCheckedChange={(v) => setData({ ...data, settings: { ...settings, showHitEffect: v } })}
-          />
-        </div>
-        <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
-          <span>粉色 Slide 星头</span>
-          <Switch
-            checked={Boolean(settings.pinkSlideStart)}
-            onCheckedChange={(v) =>
-              setData({ ...data, settings: { ...settings, pinkSlideStart: v } })
-            }
-          />
-        </div>
       </div>
     </div>
   );
@@ -1504,50 +1116,205 @@ export default function App() {
       skinAssets={activeSkinAssets}
       skinVersion={skinVersion}
       compact={isMobile}
-      onChangeClipStart={(sec) => {
-        if (activeEntry) updateEntry(activeEntry, { clipStartSec: sec });
-      }}
+      onChangeClipStart={handleChangeClipStart}
+      onPlayingChange={setIsStagePlaying}
     />
   );
+
+  const inspectorWaterfall = (
+    <div
+      className="divide-y divide-border"
+      data-testid="right-inspector-waterfall"
+    >
+      {/* Section 1: Contextual Selection (Song OR Text Slide) */}
+      <section className="p-4 space-y-3" data-testid="inspector-section-selection">
+        {activeSlide && selectedSlideId ? (
+          <SlideEditorSection
+            slideId={selectedSlideId}
+            slide={activeSlide}
+            onUpdateSlide={handleUpdateSlide}
+            onDeleteSlide={handleDeleteSlide}
+          />
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Disc3 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span>单曲设置</span>
+            </div>
+            {renderSongInspector()}
+          </>
+        )}
+      </section>
+
+      {/* Section 2: Skin Appearance */}
+      <section className="p-4 space-y-3" data-testid="inspector-section-skin">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Palette className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span>皮肤外观</span>
+        </div>
+        {renderSkinInspector()}
+      </section>
+
+      {/* Section 3: Chart & Audio Effects (Live Preview + Export Settings) */}
+      <section className="p-4 space-y-3" data-testid="inspector-section-chart-audio">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span>谱面与音效</span>
+        </div>
+
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-medium text-muted-foreground">谱面镜像</label>
+            <Select
+              value={settings.mirrorMode ?? "none"}
+              onValueChange={(v) => handleUpdateSettings({ mirrorMode: v as MirrorModeOption })}
+            >
+              <SelectTrigger className="h-8 text-xs" data-testid="inspector-mirror-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">关闭（原谱）</SelectItem>
+                <SelectItem value="horizontal">左右镜像</SelectItem>
+                <SelectItem value="vertical">上下镜像</SelectItem>
+                <SelectItem value="rotate180">旋转 180°</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-muted-foreground">音频偏移</span>
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {(settings.musicOffsetMs ?? 0) > 0
+                  ? `+${settings.musicOffsetMs}`
+                  : settings.musicOffsetMs ?? 0}
+                ms
+              </span>
+            </div>
+            <Slider
+              min={-200}
+              max={200}
+              step={5}
+              value={[settings.musicOffsetMs ?? 0]}
+              onValueChange={([v]) => handleUpdateSettings({ musicOffsetMs: v })}
+            />
+          </div>
+
+          <div className="space-y-2.5 rounded-lg border border-border bg-secondary p-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-muted-foreground">原曲音量</span>
+                <span className="font-mono font-semibold text-foreground tabular-nums">
+                  {Math.round(settings.musicVolume * 100)}%
+                </span>
+              </div>
+              <Slider
+                min={0}
+                max={1}
+                step={0.05}
+                value={[settings.musicVolume]}
+                onValueChange={([v]) => handleUpdateSettings({ musicVolume: v })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-muted-foreground">打击音</span>
+                <span className="font-mono font-semibold text-foreground tabular-nums">
+                  {Math.round(settings.sfxVolume * 100)}%
+                </span>
+              </div>
+              <Slider
+                min={0}
+                max={1}
+                step={0.05}
+                value={[settings.sfxVolume]}
+                onValueChange={([v]) => handleUpdateSettings({ sfxVolume: v })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
+              <span>Touch 烟花</span>
+              <Switch
+                checked={settings.showFireworks !== false}
+                onCheckedChange={(v) => handleUpdateSettings({ showFireworks: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
+              <span>打击光效</span>
+              <Switch
+                checked={settings.showHitEffect !== false}
+                onCheckedChange={(v) => handleUpdateSettings({ showHitEffect: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
+              <span>粉色星头</span>
+              <Switch
+                checked={Boolean(settings.pinkSlideStart)}
+                onCheckedChange={(v) => handleUpdateSettings({ pinkSlideStart: v })}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+
+  if (showExport) {
+    return (
+      <>
+        <ExportPage
+          adapter={adapter}
+          data={data}
+          customSkinZip={customSkinZip}
+          ghToken={ghToken}
+          ghUser={ghUser}
+          ghOAuthLoading={ghOAuthLoading}
+          cloudToken={cloudToken}
+          cloudAuthLoading={cloudAuthLoading}
+          uiTheme={uiTheme}
+          initialView={exportInitialView}
+          onToggleUiTheme={() => setUiTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onSetGhAuth={(tok, user) => {
+            setGhToken(tok);
+            setGhUser(user);
+          }}
+          onSetCloudToken={(tok) => {
+            if (tok) localStorage.setItem(MSH_CLOUD_SESSION_KEY, tok);
+            else localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
+            setCloudToken(tok);
+          }}
+          onUpdateSettings={handleUpdateSettings}
+          onNotify={notify}
+          onBackToEditor={() => setShowExport(false)}
+        />
+        <ToastBar toast={toast} onClose={() => setToast(null)} />
+      </>
+    );
+  }
 
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-background text-foreground">
       {/* Top Pro Studio Header (Desktop + Mobile adaptive) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 lg:px-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 font-semibold text-sm tracking-tight shrink-0">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-            <span>B50 Studio</span>
-            <Badge
-              variant={adapter.kind === "desktop" ? "success" : "secondary"}
-              className="hidden sm:inline-flex"
-            >
-              {adapter.label}
-            </Badge>
-          </div>
-          <span className="hidden md:inline-block h-4 w-px bg-[var(--border-strong)]" />
-          <div className="hidden md:flex items-center gap-2 truncate text-xs text-muted-foreground">
-            <strong className="text-foreground">{data.user.displayName}</strong>
-            <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-              Rating {data.user.rating}
-            </span>
-            <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px]">
-              <span>
-                B35 {data.user.b35Sum} + B15 {data.user.b15Sum}
-              </span>
-              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-mono">
-                {playbackItems.length} 首
-              </Badge>
-            </span>
-          </div>
-          <Badge variant="secondary" className="hidden sm:inline-flex md:hidden font-mono">
-            {data.user.rating}
-          </Badge>
+        <div
+          className="inline-flex items-center gap-2.5 min-w-0"
+          data-testid="header-brand-title"
+        >
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.webp`}
+            alt="maimai score hub"
+            data-testid="header-brand-logo"
+            className="h-8 w-8 shrink-0 rounded-lg object-cover"
+          />
+          <span className="truncate text-[15px] font-bold tracking-tight text-foreground">
+            <span className="hidden lg:inline">maimai score hub - </span>
+            B50 Studio
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="hidden xl:inline pr-1 text-[11px] text-muted-foreground">{saveStatus}</span>
-
+        <div className="flex items-center gap-1.5" data-testid="header-actions">
           <Button
             variant="ghost"
             size="icon"
@@ -1559,144 +1326,145 @@ export default function App() {
           </Button>
 
           <Button
-            variant="ghost"
-            size="sm"
-            className="hidden sm:inline-flex"
-            onClick={() => {
-              localStorage.removeItem(DRAFT_STORAGE_KEY);
-              void loadSampleData();
-            }}
-            title="重置为内置演示数据"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">重置</span>
-          </Button>
-
-          <Button variant="secondary" size="sm" onClick={() => setShowImport(true)}>
-            <Upload className="h-3.5 w-3.5" />
-            <span>{isMobile ? "导入" : "导入成绩"}</span>
-          </Button>
-
-          <Button
             variant="secondary"
             size="sm"
-            onClick={() => setShowSequencePreview(true)}
-            data-testid="open-sequence-preview-btn"
-            title="纯浏览器 60fps 全片预览"
+            onClick={() => setShowImport(true)}
+            data-testid="open-import-btn"
           >
-            <Play className="h-3.5 w-3.5" />
-            <span>{isMobile ? "预览" : "成片预览"}</span>
+            <Upload className="h-3.5 w-3.5" />
+            <span>导入成绩</span>
           </Button>
 
           <Button
             variant="default"
             size="sm"
-            onClick={() => setShowExport(true)}
+            onClick={() => {
+              setExportInitialView("select");
+              setShowExport(true);
+            }}
             data-testid="open-export-btn"
           >
-            {adapter.kind === "desktop" ? (
-              <Cpu className="h-3.5 w-3.5" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {isMobile
-                ? "导出"
-                : adapter.kind === "desktop"
-                  ? "本机直渲 / 导出"
-                  : "导出视频"}
-            </span>
+            <Download className="h-3.5 w-3.5" />
+            <span>导出视频</span>
           </Button>
         </div>
       </header>
 
-      {/* Main Workspace: Desktop 3-Pane vs Mobile CapCut Split-Screen */}
+      {/* Main Workspace: Desktop 3-Pane (Resizable) vs Mobile Carousel Dock */}
       {!isMobile ? (
-        <div className="flex flex-1 min-h-0">
-          {/* Left Track List */}
-          <aside className="w-[332px] shrink-0 border-r border-border bg-card flex flex-col min-h-0">
-            {renderTrackList()}
+        <div
+          className={`flex flex-1 min-h-0 overflow-hidden ${
+            draggingDivider ? "select-none cursor-col-resize" : ""
+          }`}
+        >
+          {/* Left Unified Timeline */}
+          <aside
+            data-testid="desktop-left-pane"
+            style={{ width: effectivePaneWidths.left }}
+            className="shrink-0 bg-card flex flex-col min-h-0"
+          >
+            <TimelineSidebar
+              adapter={adapter}
+              timelineItems={timelineItems}
+              activeSongKey={activeSongKey}
+              selectedSlideId={selectedSlideId}
+              onSelectSong={handleSelectSong}
+              onSelectSlide={handleSelectSlide}
+              onAddTextSlide={handleAddTextSlide}
+              onDeleteSlide={handleDeleteSlide}
+              onToggleHidden={handleToggleHidden}
+              onReorderTimeline={handleReorderTimeline}
+            />
           </aside>
+
+          {/* Draggable Left Split Divider */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整左侧播放列表宽度"
+            data-testid="left-pane-divider"
+            onPointerDown={(e) => handleDividerPointerDown("left", e)}
+            onPointerMove={handleDividerPointerMove}
+            onPointerUp={handleDividerPointerUp}
+            onPointerCancel={handleDividerPointerUp}
+            onDoubleClick={() => handleDividerDoubleClick("left")}
+            title="拖动调整宽度，双击恢复默认"
+            className="group relative z-20 w-0 shrink-0 cursor-col-resize select-none"
+          >
+            <div className="absolute inset-y-0 -left-1 -right-1 flex justify-center">
+              <div
+                className={`h-full transition-colors ${
+                  draggingDivider === "left"
+                    ? "w-[2px] bg-sky-500"
+                    : "w-px bg-border group-hover:w-[2px] group-hover:bg-sky-500/80"
+                }`}
+              />
+            </div>
+          </div>
 
           {/* Center Pure Canvas Stage */}
           {stageElement}
 
-          {/* Right Inspector */}
-          <aside className="w-[330px] shrink-0 border-l border-border bg-card flex flex-col min-h-0">
-            <div className="border-b border-border p-2.5 shrink-0">
-              <Tabs value={rightTab} onValueChange={(v) => setRightTab(v as RightTab)}>
-                <TabsList>
-                  <TabsTrigger value="song" data-testid="inspector-tab-song">
-                    单曲
-                  </TabsTrigger>
-                  <TabsTrigger value="skin" data-testid="inspector-tab-skin">
-                    皮肤
-                  </TabsTrigger>
-                  <TabsTrigger value="oped" data-testid="inspector-tab-oped">
-                    OP / ED
-                  </TabsTrigger>
-                  <TabsTrigger value="engine" data-testid="inspector-tab-engine">
-                    规格
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
+          {/* Draggable Right Split Divider */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整右侧设置栏宽度"
+            data-testid="right-pane-divider"
+            onPointerDown={(e) => handleDividerPointerDown("right", e)}
+            onPointerMove={handleDividerPointerMove}
+            onPointerUp={handleDividerPointerUp}
+            onPointerCancel={handleDividerPointerUp}
+            onDoubleClick={() => handleDividerDoubleClick("right")}
+            title="拖动调整宽度，双击恢复默认"
+            className="group relative z-20 w-0 shrink-0 cursor-col-resize select-none"
+          >
+            <div className="absolute inset-y-0 -left-1 -right-1 flex justify-center">
+              <div
+                className={`h-full transition-colors ${
+                  draggingDivider === "right"
+                    ? "w-[2px] bg-sky-500"
+                    : "w-px bg-border group-hover:w-[2px] group-hover:bg-sky-500/80"
+                }`}
+              />
             </div>
+          </div>
 
-            <div className="flex-1 overflow-y-auto p-3.5">
-              {rightTab === "song" && renderSongInspector()}
-              {rightTab === "skin" && renderSkinInspector()}
-              {rightTab === "oped" && renderOpEdInspector()}
-              {rightTab === "engine" && renderEngineInspector()}
-            </div>
+          {/* Right Inspector: Smooth Vertical NLE Waterfall (Section 1 Selection + Section 2 Skin) */}
+          <aside
+            data-testid="desktop-right-pane"
+            style={{ width: effectivePaneWidths.right }}
+            className="shrink-0 bg-card flex flex-col min-h-0"
+          >
+            <div className="flex-1 overflow-x-hidden overflow-y-auto">{inspectorWaterfall}</div>
           </aside>
         </div>
       ) : (
-        <div className="flex flex-1 flex-col min-h-0">
-          {/* Sticky Upper Half: Live 16:9 Canvas + Touch Waveform */}
-          {stageElement}
-
-          {/* Scrollable Lower Half: Active Tab Panel */}
-          <div className="flex-1 overflow-y-auto bg-background">
-            {mobileTab === "list" && renderTrackList(() => setMobileTab("song"))}
-            {mobileTab === "song" && <div className="p-3.5">{renderSongInspector()}</div>}
-            {mobileTab === "skin" && <div className="p-3.5">{renderSkinInspector()}</div>}
-            {mobileTab === "more" && (
-              <div className="space-y-5 p-3.5">
-                {renderOpEdInspector()}
-                <div className="border-t border-border pt-4">{renderEngineInspector()}</div>
-              </div>
-            )}
+        <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+          {/* Scrollable Middle Region: Live 16:9 Stage + Full Vertical Properties Waterfall */}
+          <div className="flex-1 min-h-0 overflow-y-auto bg-card">
+            {stageElement}
+            {inspectorWaterfall}
           </div>
 
-          {/* CapCut Mobile Bottom Navigation Bar */}
-          <nav className="grid h-14 shrink-0 grid-cols-4 border-t border-border bg-card px-1.5 py-1">
-            {(
-              [
-                ["list", "曲单", ListMusic],
-                ["song", "单曲", SlidersHorizontal],
-                ["skin", "皮肤", Palette],
-                ["more", "OP / 规格", Cpu],
-              ] as const
-            ).map(([id, label, Icon]) => {
-              const active = mobileTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  data-testid={`mobile-tab-${id}`}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                    active ? "bg-accent text-foreground" : "text-muted-foreground"
-                  }`}
-                  onClick={() => setMobileTab(id)}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          {/* Always-Visible Bottom Carousel Dock + Slide-up Full Timeline Drawer */}
+          <MobileVinylDock
+            adapter={adapter}
+            timelineItems={timelineItems}
+            activeSongKey={activeSongKey}
+            selectedSlideId={selectedSlideId}
+            isPlaying={isStagePlaying}
+            onSelectSong={handleSelectSong}
+            onSelectSlide={handleSelectSlide}
+            onAddTextSlide={handleAddTextSlide}
+            onDeleteSlide={handleDeleteSlide}
+            onToggleHidden={handleToggleHidden}
+            onReorderTimeline={handleReorderTimeline}
+          />
         </div>
       )}
+
+      <ToastBar toast={toast} onClose={() => setToast(null)} offsetForMobileDock={isMobile} />
 
       {showImport && (
         <ImportModal
@@ -1704,11 +1472,11 @@ export default function App() {
           onClose={() => setShowImport(false)}
           onImported={(imported, label) => {
             setData(imported);
-            setPreviewSlideTarget(null);
+            setSelectedSlideId(null);
             setSelectedKey("");
             setSaveStatus(`已导入 (${label})`);
+            notify(`已导入成绩 (${label})`, "success");
           }}
-          onLoadSample={loadSampleData}
         />
       )}
 
@@ -1720,21 +1488,6 @@ export default function App() {
           skinAssets={activeSkinAssets}
           skinVersion={skinVersion}
           onClose={() => setShowSequencePreview(false)}
-        />
-      )}
-
-      {showExport && (
-        <ExportModal
-          adapter={adapter}
-          data={data}
-          customSkinZip={customSkinZip}
-          ghToken={ghToken}
-          ghUser={ghUser}
-          onSetGhAuth={(tok, user) => {
-            setGhToken(tok);
-            setGhUser(user);
-          }}
-          onClose={() => setShowExport(false)}
         />
       )}
     </div>

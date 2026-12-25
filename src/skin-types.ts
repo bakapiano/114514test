@@ -121,6 +121,7 @@ export interface SkinScoreHubConfig {
   shougouImage?: string;
   classRankImage?: string;
   designBarImage?: string;
+  brandLogoImage?: string;
   cardBgByDifficulty?: Record<string, string>;
   ratingBarDir?: string;
   ratingDigitDir?: string;
@@ -206,6 +207,7 @@ export interface SkinCanvasContext {
   strokeStyle: string | CanvasGradient | CanvasPattern;
   lineWidth: number;
   lineJoin: CanvasLineJoin;
+  lineCap: CanvasLineCap;
   font: string;
   textBaseline: CanvasTextBaseline;
   textAlign: CanvasTextAlign;
@@ -227,8 +229,8 @@ export interface SkinCanvasContext {
   arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void;
   arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void;
   rect(x: number, y: number, w: number, h: number): void;
-  clip(): void;
-  fill(): void;
+  clip(fillRule?: CanvasFillRule): void;
+  fill(fillRule?: CanvasFillRule): void;
   stroke(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
@@ -244,6 +246,7 @@ export interface SkinCanvasContext {
     y1: number,
     r1: number,
   ): CanvasGradient;
+  createConicGradient?(startAngle: number, x: number, y: number): CanvasGradient;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   drawImage(image: any, dx: number, dy: number): void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -297,6 +300,7 @@ export interface SkinLoadedAssets {
   shougouImage?: SkinDrawableImage | null;
   classRankImage?: SkinDrawableImage | null;
   designBarImage?: SkinDrawableImage | null;
+  brandLogoImage?: SkinDrawableImage | null;
   /** DX Rating tier bar sprites keyed by "01".."11" */
   ratingBars?: Record<string, SkinDrawableImage>;
   /** DX Rating digit sprites keyed by "0".."9" */

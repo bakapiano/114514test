@@ -581,8 +581,39 @@ const renderJobs = new Map();
 function buildPlaybackOrderLocal(b50) {
   const b35Ordered = [...(b50.b35 || [])].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
   const b15Ordered = [...(b50.b15 || [])].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
-  const combined = [...b35Ordered, ...b15Ordered];
-  return combined.map((entry, idx) => ({
+  const defaultSongs = [...b35Ordered, ...b15Ordered];
+
+  let orderedSongs = defaultSongs;
+  if (Array.isArray(b50.timeline)) {
+    const byPrimary = new Map();
+    const byLxns = new Map();
+    for (const entry of defaultSongs) {
+      byPrimary.set(`${entry.section}:${String(entry.musicId)}:${entry.chartIndex}`, entry);
+      if (Number.isFinite(entry.lxnsMusicId)) {
+        byLxns.set(`${entry.section}:${String(entry.lxnsMusicId)}:${entry.chartIndex}`, entry);
+      }
+    }
+    const used = new Set();
+    const picked = [];
+    for (const ref of b50.timeline) {
+      if (!ref || ref.type !== "song") continue;
+      const key = `${ref.section}:${String(ref.musicId)}:${ref.chartIndex}`;
+      const entry = byPrimary.get(key) || byLxns.get(key);
+      if (entry && !used.has(entry)) {
+        used.add(entry);
+        picked.push(entry);
+      }
+    }
+    for (const entry of defaultSongs) {
+      if (!used.has(entry)) {
+        used.add(entry);
+        picked.push(entry);
+      }
+    }
+    orderedSongs = picked;
+  }
+
+  return orderedSongs.map((entry, idx) => ({
     orderIndex: idx + 1,
     entry,
   }));

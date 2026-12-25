@@ -4,7 +4,7 @@ import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from "node:fs
 import { dirname, join, resolve } from "node:path";
 import { CHANNELS, SAMPLE_RATE } from "./audio";
 import { loadB50Data, parseArgs } from "./load-b50";
-import { buildPlaybackOrder } from "./types";
+import { buildUnifiedTimeline, type B50Data } from "./types";
 
 function runProcessCapture(cmd: string, args: string[]): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
@@ -166,34 +166,86 @@ async function buildGaplessMergedAudioPcm(files: string[], outPcmPath: string): 
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const data = await loadB50Data(args);
   const clipsDir = resolve(process.cwd(), args["clips-dir"] || "out/clips");
   const outputPath = resolve(process.cwd(), args.output || "out/b50.mp4");
   await mkdir(dirname(outputPath), { recursive: true });
 
-  const presentFiles = existsSync(clipsDir) ? await readdir(clipsDir) : [];
-  const opFiles = presentFiles
-    .filter((f) => /^00_(intro|op_\d+)\.mp4$/.test(f))
-    .sort()
-    .map((f) => join(clipsDir, f));
-  const edFiles = presentFiles
-    .filter((f) => /^99_ed_\d+\.mp4$/.test(f))
-    .sort()
-    .map((f) => join(clipsDir, f));
-
-  const ordered = buildPlaybackOrder(data);
-  const songFiles: string[] = [];
-  const missing: string[] = [];
-  for (const item of ordered) {
-    const clipPath = join(clipsDir, item.clipFileName);
-    if (existsSync(clipPath)) {
-      songFiles.push(clipPath);
-    } else {
-      missing.push(item.clipFileName);
-    }
+  const hasExplicitInput = Boolean(args.input || args.b50 || args["b50-url"] || process.env.B50_INPUT_URL);
+  const defaultInputPath = resolve(process.cwd(), "data/b50.json");
+  let data: B50Data | null = null;
+  if (hasExplicitInput || existsSync(defaultInputPath)) {
+    data = await loadB50Data(args);
   }
 
-  const files = [...opFiles, ...songFiles, ...edFiles];
+  const presentFiles = existsSync(clipsDir) ? await readdir(clipsDir) : [];
+  const files: string[] = [];
+  const missing: string[] = [];
+  let slideCount = 0;
+  let songCount = 0;
+
+  if (data) {
+    const timeline = buildUnifiedTimeline(data);
+    let legacyOpIdx = 0;
+    let legacyEdIdx = 0;
+    let seenAnySong = false;
+
+    for (const item of timeline) {
+      if (item.kind === "slide") {
+        const primaryPath = join(clipsDir, item.slideFileName);
+        if (existsSync(primaryPath)) {
+          files.push(primaryPath);
+          slideCount += 1;
+        } else {
+          // Legacy filename fallback for pre-existing rendered directories
+          const legacyName = !seenAnySong
+            ? `00_op_${String(legacyOpIdx++).padStart(2, "0")}.mp4`
+            : `99_ed_${String(legacyEdIdx++).padStart(2, "0")}.mp4`;
+          const legacyPath = join(clipsDir, legacyName);
+          if (existsSync(legacyPath)) {
+            files.push(legacyPath);
+            slideCount += 1;
+          } else {
+            missing.push(item.slideFileName);
+          }
+        }
+      } else {
+        seenAnySong = true;
+        const primaryPath = join(clipsDir, item.clipFileName);
+        const altPath = join(clipsDir, `clip-${item.clipIndex}.mp4`);
+        if (existsSync(primaryPath)) {
+          files.push(primaryPath);
+          songCount += 1;
+        } else if (existsSync(altPath)) {
+          files.push(altPath);
+          songCount += 1;
+        } else {
+          missing.push(item.clipFileName);
+        }
+      }
+    }
+  } else {
+    // Fallback file-scan order when --b50 / --input is omitted
+    const opFiles = presentFiles
+      .filter((f) => /^00_(intro|op_\d+)\.mp4$/.test(f))
+      .sort()
+      .map((f) => join(clipsDir, f));
+    const slideFiles = presentFiles
+      .filter((f) => /^slide-.+\.mp4$/.test(f))
+      .sort()
+      .map((f) => join(clipsDir, f));
+    const songFiles = presentFiles
+      .filter((f) => /^clip[_-].+\.mp4$/.test(f))
+      .sort()
+      .map((f) => join(clipsDir, f));
+    const edFiles = presentFiles
+      .filter((f) => /^99_ed_\d+\.mp4$/.test(f))
+      .sort()
+      .map((f) => join(clipsDir, f));
+    files.push(...opFiles, ...slideFiles, ...songFiles, ...edFiles);
+    slideCount = opFiles.length + slideFiles.length + edFiles.length;
+    songCount = songFiles.length;
+  }
+
   if (files.length === 0) {
     throw new Error(`No clips found in ${clipsDir} (files present: ${presentFiles.join(", ")})`);
   }
@@ -211,7 +263,7 @@ async function main() {
 
   const t0 = Date.now();
   console.log(
-    `[Merge] Zero-drift merging ${opFiles.length} OP + ${songFiles.length} songs + ${edFiles.length} ED (-c:v copy + gapless AAC) -> ${outputPath}...`,
+    `[Merge] Zero-drift merging ${slideCount} slide(s) + ${songCount} song(s) in unified timeline order (-c:v copy + gapless AAC) -> ${outputPath}...`,
   );
 
   try {

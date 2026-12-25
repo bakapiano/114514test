@@ -1,0 +1,8 @@
+name = "b50-assets"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "maimai-b50-assets"

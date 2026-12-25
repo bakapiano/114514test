@@ -1,9 +1,253 @@
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
+  createDefaultTextSlide,
+  normalizeSlideBlocks,
   type B50Data,
   type B50Entry,
+  type SlideCardConfig,
+  type TimelineItemRef,
 } from "@shared-types";
+
+export type EditorTimelineItem =
+  | {
+      itemId: string;
+      kind: "slide";
+      slideId: string;
+      slide: SlideCardConfig;
+      ref: { type: "slide"; slideId: string };
+    }
+  | {
+      itemId: string;
+      kind: "song";
+      entryKeyStr: string;
+      entry: B50Entry;
+      ref: { type: "song"; section: "b35" | "b15"; musicId: string; chartIndex: number };
+    };
+
+export function getSlidePreviewTitle(slide: SlideCardConfig): string {
+  const blocks = normalizeSlideBlocks(slide);
+  for (const b of blocks) {
+    const firstLine = (b.text || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find((s) => s.length > 0);
+    if (firstLine) return firstLine;
+  }
+  if (slide.title?.trim()) return slide.title.trim();
+  return "空白文字页";
+}
+
+function songEntryKey(section: "b35" | "b15", musicId: string | number, chartIndex: number): string {
+  return `${section}_${String(musicId)}_${chartIndex}`;
+}
+
+/**
+ * Builds the editor's unified timeline list following `data.timeline` verbatim while keeping
+ * hidden songs visible in-place (so users can unhide or drag them).
+ */
+export function buildEditorTimeline(data: B50Data): EditorTimelineItem[] {
+  const b35Ordered = [...data.b35].sort((a, b) => b.rank - a.rank);
+  const b15Ordered = [...data.b15].sort((a, b) => b.rank - a.rank);
+  const allSongs = [...b35Ordered, ...b15Ordered];
+
+  const slideById = new Map<string, SlideCardConfig>();
+  const registerSlides = (list: SlideCardConfig[] | undefined, prefix: string) => {
+    if (!list) return;
+    list.forEach((s, idx) => {
+      const id = s.id?.trim() || `${prefix}_${idx}`;
+      if (!slideById.has(id)) {
+        slideById.set(id, { ...s, id });
+      }
+    });
+  };
+  registerSlides(data.slides, "slide");
+  registerSlides(data.opSlides, "op");
+  registerSlides(data.edSlides, "ed");
+
+  const out: EditorTimelineItem[] = [];
+
+  if (Array.isArray(data.timeline)) {
+    const songByPrimary = new Map<string, B50Entry>();
+    const songByLxns = new Map<string, B50Entry>();
+    for (const e of allSongs) {
+      songByPrimary.set(songEntryKey(e.section, e.musicId, e.chartIndex), e);
+      if (Number.isFinite(e.lxnsMusicId)) {
+        songByLxns.set(songEntryKey(e.section, e.lxnsMusicId, e.chartIndex), e);
+      }
+    }
+    const usedSongs = new Set<B50Entry>();
+    const usedSlides = new Set<string>();
+
+    for (const ref of data.timeline) {
+      if (ref.type === "slide") {
+        const sid = ref.slideId?.trim();
+        if (!sid || usedSlides.has(sid)) continue;
+        const slide = slideById.get(sid);
+        if (!slide) continue;
+        usedSlides.add(sid);
+        out.push({
+          itemId: `slide:${sid}`,
+          kind: "slide",
+          slideId: sid,
+          slide,
+          ref: { type: "slide", slideId: sid },
+        });
+      } else if (ref.type === "song") {
+        const k = songEntryKey(ref.section, ref.musicId, ref.chartIndex);
+        const entry = songByPrimary.get(k) ?? songByLxns.get(k);
+        if (!entry || usedSongs.has(entry)) continue;
+        usedSongs.add(entry);
+        const ek = songEntryKey(entry.section, entry.musicId, entry.chartIndex);
+        out.push({
+          itemId: `song:${ek}`,
+          kind: "song",
+          entryKeyStr: ek,
+          entry,
+          ref: {
+            type: "song",
+            section: entry.section,
+            musicId: entry.musicId,
+            chartIndex: entry.chartIndex,
+          },
+        });
+      }
+    }
+
+    for (const entry of allSongs) {
+      if (!usedSongs.has(entry)) {
+        const ek = songEntryKey(entry.section, entry.musicId, entry.chartIndex);
+        out.push({
+          itemId: `song:${ek}`,
+          kind: "song",
+          entryKeyStr: ek,
+          entry,
+          ref: {
+            type: "song",
+            section: entry.section,
+            musicId: entry.musicId,
+            chartIndex: entry.chartIndex,
+          },
+        });
+      }
+    }
+    return out;
+  }
+
+  for (const s of data.opSlides ?? []) {
+    const sid = s.id?.trim() || `op_${out.length}`;
+    out.push({
+      itemId: `slide:${sid}`,
+      kind: "slide",
+      slideId: sid,
+      slide: { ...s, id: sid },
+      ref: { type: "slide", slideId: sid },
+    });
+  }
+  for (const entry of allSongs) {
+    const ek = songEntryKey(entry.section, entry.musicId, entry.chartIndex);
+    out.push({
+      itemId: `song:${ek}`,
+      kind: "song",
+      entryKeyStr: ek,
+      entry,
+      ref: {
+        type: "song",
+        section: entry.section,
+        musicId: entry.musicId,
+        chartIndex: entry.chartIndex,
+      },
+    });
+  }
+  for (const s of data.edSlides ?? []) {
+    const sid = s.id?.trim() || `ed_${out.length}`;
+    out.push({
+      itemId: `slide:${sid}`,
+      kind: "slide",
+      slideId: sid,
+      slide: { ...s, id: sid },
+      ref: { type: "slide", slideId: sid },
+    });
+  }
+  return out;
+}
+
+function hydrateUnifiedSlidesAndTimeline(data: B50Data): B50Data {
+  if (Array.isArray(data.timeline)) {
+    const normalizedSlides: SlideCardConfig[] = (data.slides ?? []).map((s, idx) => {
+      const id = s.id?.trim() || `slide_${idx + 1}`;
+      return {
+        ...s,
+        id,
+        durationSec: Math.max(1, Number(s.durationSec) || 5),
+        blocks: normalizeSlideBlocks(s),
+      };
+    });
+    return {
+      ...data,
+      slides: normalizedSlides,
+      timeline: data.timeline,
+    };
+  }
+
+  const slides: SlideCardConfig[] = [];
+  const opRefs: TimelineItemRef[] = [];
+  const edRefs: TimelineItemRef[] = [];
+
+  (data.opSlides ?? []).forEach((s, idx) => {
+    const id = s.id?.trim() || `op_${idx + 1}`;
+    slides.push({
+      ...s,
+      id,
+      durationSec: Math.max(1, Number(s.durationSec) || 5),
+      blocks: normalizeSlideBlocks(s),
+    });
+    opRefs.push({ type: "slide", slideId: id });
+  });
+
+  // Fresh/legacy data with zero slides starts with 1 clean editable opening text slide
+  if (slides.length === 0 && (data.edSlides ?? []).length === 0 && !Array.isArray(data.slides)) {
+    const starter = createDefaultTextSlide("slide_intro");
+    if (starter.blocks && starter.blocks.length >= 2) {
+      starter.blocks[0] = {
+        ...starter.blocks[0],
+        text: `${data.user.displayName} 的 maimai DX B50`,
+      };
+      starter.blocks[1] = {
+        ...starter.blocks[1],
+        text: `DX Rating ${data.user.rating}`,
+      };
+    }
+    slides.push(starter);
+    opRefs.push({ type: "slide", slideId: starter.id! });
+  }
+
+  const b35Refs: TimelineItemRef[] = [...data.b35]
+    .sort((a, b) => b.rank - a.rank)
+    .map((e) => ({ type: "song", section: "b35", musicId: e.musicId, chartIndex: e.chartIndex }));
+  const b15Refs: TimelineItemRef[] = [...data.b15]
+    .sort((a, b) => b.rank - a.rank)
+    .map((e) => ({ type: "song", section: "b15", musicId: e.musicId, chartIndex: e.chartIndex }));
+
+  (data.edSlides ?? []).forEach((s, idx) => {
+    const id = s.id?.trim() || `ed_${idx + 1}`;
+    slides.push({
+      ...s,
+      id,
+      durationSec: Math.max(1, Number(s.durationSec) || 5),
+      blocks: normalizeSlideBlocks(s),
+    });
+    edRefs.push({ type: "slide", slideId: id });
+  });
+
+  return {
+    ...data,
+    slides,
+    timeline: [...opRefs, ...b35Refs, ...b15Refs, ...edRefs],
+    opSlides: [],
+    edSlides: [],
+  };
+}
 
 interface LxnsSongMeta {
   id: number;
@@ -39,8 +283,27 @@ export function normalizeB50Json(raw: unknown): B50Data {
   if (!parsed || !parsed.user || !Array.isArray(parsed.b15) || !Array.isArray(parsed.b35)) {
     throw new Error("JSON 格式无效：缺少 user / b15 / b35 字段");
   }
-  const b15Sum = parsed.b15.reduce((s, x) => s + (Number(x.rating) || 0), 0);
-  const b35Sum = parsed.b35.reduce((s, x) => s + (Number(x.rating) || 0), 0);
+  const healEntry = (entry: B50Entry): B50Entry => {
+    if (typeof entry.achievement === "number" && entry.achievement > 101) {
+      return entry;
+    }
+    const parsedScorePct = parseFloat(String(entry.score || "").replace("%", ""));
+    if (Number.isFinite(parsedScorePct) && parsedScorePct > 0) {
+      return { ...entry, achievement: Math.round(parsedScorePct * 10000) };
+    }
+    if (
+      typeof entry.achievement === "number" &&
+      Number.isFinite(entry.achievement) &&
+      entry.achievement > 0
+    ) {
+      return { ...entry, achievement: Math.round(entry.achievement * 10000) };
+    }
+    return entry;
+  };
+  const b15 = parsed.b15.map(healEntry);
+  const b35 = parsed.b35.map(healEntry);
+  const b15Sum = b15.reduce((s, x) => s + (Number(x.rating) || 0), 0);
+  const b35Sum = b35.reduce((s, x) => s + (Number(x.rating) || 0), 0);
   const result: B50Data = {
     schemaVersion: 2,
     generatedAt: parsed.generatedAt || new Date().toISOString(),
@@ -52,15 +315,268 @@ export function normalizeB50Json(raw: unknown): B50Data {
     },
     settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
     theme: { ...DEFAULT_THEME, ...(parsed.theme ?? {}) },
+    slides: Array.isArray(parsed.slides) ? parsed.slides : undefined,
+    timeline: Array.isArray(parsed.timeline) ? parsed.timeline : undefined,
     opSlides: parsed.opSlides ?? [],
     edSlides: parsed.edSlides ?? [],
-    b15: parsed.b15,
-    b35: parsed.b35,
+    b15,
+    b35,
   };
   if (parsed.skin && typeof parsed.skin === "object") {
     (result as B50Data & { skin?: unknown }).skin = parsed.skin;
   }
-  return result;
+  return hydrateUnifiedSlidesAndTimeline(result);
+}
+
+export const MSH_OAUTH_BASE = "https://maiscorehub.bakapiano.com";
+export const MSH_OAUTH_CLIENT_ID = "b50-studio";
+export const MSH_OAUTH_SCOPE = "scores:read profile:read";
+export const MSH_OAUTH_STATE_KEY = "msh_b50_msh_oauth_state";
+export const MSH_OAUTH_VERIFIER_KEY = "msh_b50_msh_oauth_verifier";
+export const MSH_OAUTH_REDIRECT_KEY = "msh_b50_msh_oauth_redirect_uri";
+export const MSH_OAUTH_INTENT_KEY = "msh_b50_msh_oauth_intent";
+export const MSH_CLOUD_SESSION_KEY = "msh_b50_cloud_session";
+
+export type MshOAuthIntent = "import" | "cloud";
+
+export interface MshOAuthB50Entry {
+  musicId: string | number;
+  chartIndex: number;
+  type?: string;
+  title: string;
+  artist?: string;
+  bpm?: number;
+  version?: string;
+  level?: string;
+  ds?: number;
+  charter?: string;
+  score?: string;
+  achievement?: number;
+  dxScore?: number | null;
+  dxMax?: number | null;
+  dxStars?: number | null;
+  rating: number;
+  fc?: string | null;
+  fs?: string | null;
+  rank?: number;
+  rankLabel?: string;
+}
+
+export interface MshOAuthB50Response {
+  generatedAt?: string;
+  user: {
+    sub?: string;
+    username?: string;
+    displayName?: string;
+    friendCode?: string;
+    title?: string;
+    avatarUrl?: string;
+    rating?: number;
+    b35Sum?: number;
+    b15Sum?: number;
+  };
+  b35: MshOAuthB50Entry[];
+  b15: MshOAuthB50Entry[];
+}
+
+export function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export function generatePkceVerifier(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+}
+
+export async function computePkceChallengeS256(verifier: string): Promise<string> {
+  const data = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return base64UrlEncode(new Uint8Array(digest));
+}
+
+export function getMshOAuthRedirectUri(): string {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+export function clearMshOAuthSession(): void {
+  sessionStorage.removeItem(MSH_OAUTH_STATE_KEY);
+  sessionStorage.removeItem(MSH_OAUTH_VERIFIER_KEY);
+  sessionStorage.removeItem(MSH_OAUTH_REDIRECT_KEY);
+  sessionStorage.removeItem(MSH_OAUTH_INTENT_KEY);
+}
+
+export async function startMshOAuthLogin(intent: MshOAuthIntent = "import"): Promise<void> {
+  if (!crypto?.subtle) {
+    throw new Error("当前浏览器环境不支持 Web Crypto PKCE，请使用 HTTPS 或本地 localhost 访问。");
+  }
+  const stateBytes = new Uint8Array(24);
+  crypto.getRandomValues(stateBytes);
+  const state = base64UrlEncode(stateBytes);
+  const verifier = generatePkceVerifier();
+  const challenge = await computePkceChallengeS256(verifier);
+  const redirectUri = getMshOAuthRedirectUri();
+
+  sessionStorage.setItem(MSH_OAUTH_STATE_KEY, state);
+  sessionStorage.setItem(MSH_OAUTH_VERIFIER_KEY, verifier);
+  sessionStorage.setItem(MSH_OAUTH_REDIRECT_KEY, redirectUri);
+  sessionStorage.setItem(MSH_OAUTH_INTENT_KEY, intent);
+
+  const params = new URLSearchParams({
+    client_id: MSH_OAUTH_CLIENT_ID,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: MSH_OAUTH_SCOPE,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  });
+  window.location.href = `${MSH_OAUTH_BASE}/oauth/authorize?${params.toString()}`;
+}
+
+export function mapMshOAuthB50ToB50Data(payload: MshOAuthB50Response): B50Data {
+  if (!payload || !payload.user || !Array.isArray(payload.b35) || !Array.isArray(payload.b15)) {
+    throw new Error("maimai score hub 返回的 B50 数据格式无效");
+  }
+
+  const mapEntries = (rows: MshOAuthB50Entry[], section: "b35" | "b15"): B50Entry[] =>
+    rows.map((e, idx) => {
+      const rawNum = Number(e.musicId) || 0;
+      const type: "dx" | "standard" =
+        String(e.type || "").toLowerCase() === "dx" || rawNum >= 10000 ? "dx" : "standard";
+      const lxnsMusicId = rawNum >= 10000 ? rawNum % 10000 : rawNum;
+      const lxnsChartId = type === "dx" ? 10000 + lxnsMusicId : lxnsMusicId;
+      const parsedScorePct = parseFloat(String(e.score || "").replace("%", ""));
+      const achievement =
+        typeof e.achievement === "number" && Number.isFinite(e.achievement)
+          ? Math.round(e.achievement <= 101 ? e.achievement * 10000 : e.achievement)
+          : Math.round((Number.isFinite(parsedScorePct) ? parsedScorePct : 0) * 10000);
+      const score = e.score?.trim() || `${(achievement / 10000).toFixed(4)}%`;
+
+      return {
+        section,
+        rank: typeof e.rank === "number" && e.rank > 0 ? e.rank : idx + 1,
+        musicId: String(e.musicId || lxnsChartId),
+        lxnsChartId,
+        lxnsMusicId,
+        chartIndex: Number.isFinite(Number(e.chartIndex)) ? Number(e.chartIndex) : 3,
+        type,
+        title: String(e.title || `#${lxnsMusicId}`),
+        artist: e.artist || "",
+        bpm: Number(e.bpm) || 120,
+        version: e.version || "",
+        level: String(e.level || ""),
+        detailLevel: Number(e.ds) || 0,
+        charter: e.charter || "",
+        score,
+        achievement,
+        dxScore: e.dxScore != null ? Number(e.dxScore) : null,
+        dxScoreMax: e.dxMax != null ? Number(e.dxMax) : null,
+        fc: e.fc ?? null,
+        fs: e.fs ?? null,
+        rating: Number(e.rating) || 0,
+      };
+    });
+
+  const b35 = mapEntries(payload.b35, "b35");
+  const b15 = mapEntries(payload.b15, "b15");
+  const b35Sum = payload.user.b35Sum ?? b35.reduce((s, x) => s + x.rating, 0);
+  const b15Sum = payload.user.b15Sum ?? b15.reduce((s, x) => s + x.rating, 0);
+
+  return normalizeB50Json({
+    schemaVersion: 2,
+    generatedAt: payload.generatedAt || new Date().toISOString(),
+    user: {
+      friendCode: payload.user.friendCode || "",
+      username: payload.user.username || "",
+      displayName: payload.user.displayName || payload.user.username || "maimai",
+      rating: payload.user.rating ?? b35Sum + b15Sum,
+      b35Sum,
+      b15Sum,
+      title: payload.user.title || "",
+      avatarUrl: payload.user.avatarUrl || "",
+    },
+    settings: { ...DEFAULT_SETTINGS },
+    theme: { ...DEFAULT_THEME, preset: "maigen-prism" },
+    skin: { id: "maigen-prism" },
+    b35,
+    b15,
+  });
+}
+
+export async function exchangeMshOAuthCode(
+  code: string,
+  state: string | null,
+): Promise<{ accessToken: string; intent: MshOAuthIntent }> {
+  const expectedState = sessionStorage.getItem(MSH_OAUTH_STATE_KEY);
+  const verifier = sessionStorage.getItem(MSH_OAUTH_VERIFIER_KEY);
+  const redirectUri = sessionStorage.getItem(MSH_OAUTH_REDIRECT_KEY) || getMshOAuthRedirectUri();
+  const rawIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY);
+  const intent: MshOAuthIntent = rawIntent === "cloud" ? "cloud" : "import";
+  clearMshOAuthSession();
+
+  if (!expectedState || !state || expectedState !== state) {
+    throw new Error("maimai score hub 授权校验失败（state 不匹配），请重试。");
+  }
+  if (!verifier) {
+    throw new Error("缺少 PKCE 校验信息，请重新发起授权登录。");
+  }
+
+  const tokenRes = await fetch(`${MSH_OAUTH_BASE}/api/v1/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: MSH_OAUTH_CLIENT_ID,
+      code_verifier: verifier,
+    }),
+  });
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text().catch(() => "");
+    throw new Error(
+      `换取访问令牌失败 (HTTP ${tokenRes.status})${errText ? `: ${errText.slice(0, 140)}` : ""}`,
+    );
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string; error_description?: string };
+  if (!tokenJson.access_token) {
+    throw new Error(tokenJson.error_description || "授权服务器未返回 access_token");
+  }
+
+  return { accessToken: tokenJson.access_token, intent };
+}
+
+export async function fetchMshOAuthB50(
+  accessToken: string,
+): Promise<{ data: B50Data; label: string }> {
+  const b50Res = await fetch(`${MSH_OAUTH_BASE}/api/v1/oauth/b50`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!b50Res.ok) {
+    const errText = await b50Res.text().catch(() => "");
+    throw new Error(
+      `拉取 B50 成绩失败 (HTTP ${b50Res.status})${errText ? `: ${errText.slice(0, 140)}` : ""}`,
+    );
+  }
+
+  const payload = (await b50Res.json()) as MshOAuthB50Response;
+  const data = mapMshOAuthB50ToB50Data(payload);
+  const label = data.user.displayName || data.user.username || "maimai score hub";
+  return { data, label };
+}
+
+export async function completeMshOAuthImport(
+  code: string,
+  state: string | null,
+): Promise<{ data: B50Data; label: string; accessToken: string }> {
+  const { accessToken } = await exchangeMshOAuthCode(code, state);
+  const { data, label } = await fetchMshOAuthB50(accessToken);
+  return { data, label, accessToken };
 }
 
 export async function importFromUrl(url: string): Promise<B50Data> {
@@ -157,7 +673,7 @@ export async function importFromDivingFish(
   const b15Sum = b15.reduce((s, x) => s + x.rating, 0);
   const b35Sum = b35.reduce((s, x) => s + x.rating, 0);
 
-  return {
+  return hydrateUnifiedSlidesAndTimeline({
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     user: {
@@ -175,7 +691,7 @@ export async function importFromDivingFish(
     edSlides: [],
     b15,
     b35,
-  };
+  });
 }
 
 /**
@@ -270,7 +786,7 @@ export async function importFromLxns(opts: {
   const b15Sum = b15.reduce((s, x) => s + x.rating, 0);
   const b35Sum = b35.reduce((s, x) => s + x.rating, 0);
 
-  return {
+  return hydrateUnifiedSlidesAndTimeline({
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     user: {
@@ -288,5 +804,5 @@ export async function importFromLxns(opts: {
     edSlides: [],
     b15,
     b35,
-  };
+  });
 }

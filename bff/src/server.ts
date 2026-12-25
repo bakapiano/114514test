@@ -2,6 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
+import { handleCloudAuthRequest } from "./cloud-auth.js";
+import { CloudDb } from "./cloud-db.js";
+import { CloudRouter } from "./cloud-routes.js";
 
 const PORT = Number(process.env.PORT || 9070);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -11,10 +14,13 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || "/data");
 const SNAPSHOTS_DIR = path.join(DATA_DIR, "snapshots");
 const SKINS_DIR = path.join(DATA_DIR, "skins");
 const COVERS_DIR = path.join(DATA_DIR, "covers");
+const CLOUD_INPUTS_DIR = path.join(DATA_DIR, "cloud-inputs");
 
 const EPHEMERAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const COVER_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const LEASE_REAP_INTERVAL_MS = 15 * 1000; // 15 seconds
+const BODY_READ_TIMEOUT_MS = 30_000; // explicit body read timeout (since server.requestTimeout = 0 for SSE)
 
 const MAX_JSON_SMALL_BYTES = 16 * 1024; // 16 KB
 const MAX_SNAPSHOT_BYTES = 512 * 1024; // 512 KB
@@ -30,6 +36,8 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "https://bakapiano.github.io",
   "http://localhost:5173",
   "http://127.0.0.1:5173",
+  "http://localhost:9075",
+  "http://127.0.0.1:9075",
 ];
 
 const ALLOWED_ORIGINS = new Set(
@@ -58,7 +66,7 @@ function applyCors(req: IncomingMessage, res: ServerResponse, allowWildcard = fa
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
   }
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-User-Token");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
@@ -80,7 +88,11 @@ function sendJson(
   res.end(req.method?.toUpperCase() === "HEAD" ? undefined : body);
 }
 
-async function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+async function readBodyBuffer(
+  req: IncomingMessage,
+  maxBytes: number,
+  timeoutMs = BODY_READ_TIMEOUT_MS,
+): Promise<Buffer> {
   const contentLengthHeader = req.headers["content-length"];
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader);
@@ -89,19 +101,54 @@ async function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<B
     }
   }
 
-  const chunks: Buffer[] = [];
-  let total = 0;
+  return await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
 
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > maxBytes) {
-      throw new HttpError(413, `Payload exceeds maximum size of ${maxBytes} bytes`);
-    }
-    chunks.push(buf);
-  }
+    const finish = (err: Error | null, result?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+      if (err) reject(err);
+      else resolve(result!);
+    };
 
-  return Buffer.concat(chunks, total);
+    const timer = setTimeout(() => {
+      finish(new HttpError(408, "Request body read timed out"));
+    }, timeoutMs);
+
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        finish(new HttpError(413, `Payload exceeds maximum size of ${maxBytes} bytes`));
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      finish(null, Buffer.concat(chunks, total));
+    };
+
+    const onError = (err: Error) => {
+      finish(new HttpError(400, err.message || "Request stream error"));
+    };
+
+    const onAborted = () => {
+      finish(new HttpError(400, "Client aborted request"));
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+  });
 }
 
 async function readJsonBody<T = Record<string, unknown>>(
@@ -564,20 +611,27 @@ async function cleanupDir(dirPath: string, ttlMs: number): Promise<number> {
   return removed;
 }
 
-async function runCleanup(): Promise<void> {
-  const [snapRemoved, skinRemoved, coverRemoved] = await Promise.all([
+async function runCleanup(cloudDb?: CloudDb): Promise<void> {
+  const [snapRemoved, skinRemoved, coverRemoved, cloudInputRemoved] = await Promise.all([
     cleanupDir(SNAPSHOTS_DIR, EPHEMERAL_TTL_MS),
     cleanupDir(SKINS_DIR, EPHEMERAL_TTL_MS),
     cleanupDir(COVERS_DIR, COVER_CACHE_TTL_MS),
+    cleanupDir(CLOUD_INPUTS_DIR, EPHEMERAL_TTL_MS),
   ]);
-  if (snapRemoved + skinRemoved + coverRemoved > 0) {
+  const expiredSessions = cloudDb ? cloudDb.cleanupExpiredSessions() : 0;
+  if (snapRemoved + skinRemoved + coverRemoved + cloudInputRemoved + expiredSessions > 0) {
     console.log(
-      `[cleanup] removed snapshots=${snapRemoved} skins=${skinRemoved} covers=${coverRemoved}`,
+      `[cleanup] removed snapshots=${snapRemoved} skins=${skinRemoved} covers=${coverRemoved} cloudInputs=${cloudInputRemoved} expiredSessions=${expiredSessions}`,
     );
   }
 }
 
-async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  cloudDb: CloudDb,
+  cloudRouter: CloudRouter,
+): Promise<void> {
   const method = (req.method || "GET").toUpperCase();
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
@@ -639,6 +693,26 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return;
   }
 
+  if (pathname.startsWith("/api/cloud-auth/")) {
+    const handled = await handleCloudAuthRequest(req, res, method, pathname, {
+      db: cloudDb,
+      sendJson,
+      readJsonBody,
+      fetchWithTimeout,
+      createHttpError: (status, message) => new HttpError(status, message),
+    });
+    if (handled) return;
+  }
+
+  if (
+    pathname === "/api/cloud/status" ||
+    pathname.startsWith("/api/cloud-jobs") ||
+    pathname.startsWith("/api/internal/worker/")
+  ) {
+    const handled = await cloudRouter.handleRequest(req, res, method, pathname, url);
+    if (handled) return;
+  }
+
   throw new HttpError(404, "Not found");
 }
 
@@ -647,16 +721,47 @@ async function main(): Promise<void> {
     fs.mkdir(SNAPSHOTS_DIR, { recursive: true }),
     fs.mkdir(SKINS_DIR, { recursive: true }),
     fs.mkdir(COVERS_DIR, { recursive: true }),
+    fs.mkdir(CLOUD_INPUTS_DIR, { recursive: true }),
   ]);
 
-  await runCleanup();
+  const cloudDb = new CloudDb({ dataDir: DATA_DIR });
+  const cloudRouter = new CloudRouter({
+    db: cloudDb,
+    cloudInputsDir: CLOUD_INPUTS_DIR,
+    publicBaseUrl: PUBLIC_BASE_URL,
+    applyCors,
+    sendJson,
+    readJsonBody,
+    atomicWriteFile,
+    isZipBuffer,
+    createHttpError: (status, message) => new HttpError(status, message),
+  });
+
+  await runCleanup(cloudDb);
   const cleanupTimer = setInterval(() => {
-    runCleanup().catch((err) => console.error("[cleanup] error:", err));
+    runCleanup(cloudDb).catch((err) => console.error("[cleanup] error:", err));
   }, CLEANUP_INTERVAL_MS);
   cleanupTimer.unref();
 
+  const leaseReapTimer = setInterval(() => {
+    try {
+      const reaped = cloudDb.reapExpiredLeases();
+      for (const row of reaped) {
+        cloudRouter.broadcastJob(row);
+      }
+      if (reaped.length > 0) {
+        console.log(
+          `[cloud-reaper] processed ${reaped.length} expired lease(s): ${reaped.map((r) => `${r.id}->${r.status}`).join(", ")}`,
+        );
+      }
+    } catch (err) {
+      console.error("[cloud-reaper] error:", err);
+    }
+  }, LEASE_REAP_INTERVAL_MS);
+  leaseReapTimer.unref();
+
   const server = http.createServer((req, res) => {
-    handleRequest(req, res).catch((err: unknown) => {
+    handleRequest(req, res, cloudDb, cloudRouter).catch((err: unknown) => {
       if (res.headersSent) {
         res.end();
         return;
@@ -670,7 +775,9 @@ async function main(): Promise<void> {
     });
   });
 
-  server.requestTimeout = 30_000;
+  // Disable requestTimeout so SSE streams (/api/cloud-jobs/:id/events) stay open indefinitely.
+  // Normal JSON/body reads enforce BODY_READ_TIMEOUT_MS explicitly in readBodyBuffer().
+  server.requestTimeout = 0;
   server.headersTimeout = 15_000;
   server.keepAliveTimeout = 65_000;
 
@@ -683,7 +790,14 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     console.log(`[b50-studio-bff] received ${signal}, shutting down...`);
     clearInterval(cleanupTimer);
+    clearInterval(leaseReapTimer);
+    cloudRouter.closeAllSse();
     server.close(() => {
+      try {
+        cloudDb.close();
+      } catch {
+        // ignore
+      }
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10_000).unref();

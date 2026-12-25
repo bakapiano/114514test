@@ -8,6 +8,10 @@ import {
   type PreparedAudioEvent,
 } from "@engine";
 import type { StudioAdapter } from "./adapter";
+import {
+  fetchAssetWithFallback,
+  getPrimaryMusicUrl,
+} from "./asset-urls";
 
 // ---------------------------------------------------------------------------
 // 1. Hardware-accurate AudioContext output clock (exact Lxns audioClock.ts)
@@ -184,7 +188,7 @@ export function resetSharedAudioManager(chartMs?: number): void {
 // ---------------------------------------------------------------------------
 
 export function getMusicAudioUrl(lxnsMusicId: number): string {
-  return `https://assets2.lxns.net/maimai/music/${lxnsMusicId}.mp3`;
+  return getPrimaryMusicUrl(lxnsMusicId);
 }
 
 const MAX_CACHED_MUSIC_BUFFERS = 12;
@@ -213,8 +217,8 @@ export async function loadMusicAudioBuffer(lxnsMusicId: number): Promise<AudioBu
 
   const task = (async () => {
     try {
-      const res = await fetch(getMusicAudioUrl(lxnsMusicId));
-      if (!res.ok) return null;
+      const res = await fetchAssetWithFallback(`music/${lxnsMusicId}.mp3`, 20_000);
+      if (!res || !res.ok) return null;
       const arrBuf = await res.arrayBuffer();
       const ctx = getSharedAudioContext();
       const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
@@ -475,8 +479,8 @@ export async function loadSimaiCached(chartId: number): Promise<string | null> {
 
   const p = (async () => {
     try {
-      const res = await fetch(`https://assets2.lxns.net/maimai/chart/${chartId}.txt`);
-      if (!res.ok) {
+      const res = await fetchAssetWithFallback(`chart/${chartId}.txt`, 10_000);
+      if (!res || !res.ok) {
         simaiTextCache.set(chartId, null);
         return null;
       }

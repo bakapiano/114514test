@@ -30,6 +30,20 @@ const MAIGEN_BADGE_CODES = [
   "SYNC",
   "STD",
   "DX",
+  "SSSP",
+  "SSS",
+  "SSP",
+  "SS",
+  "SP",
+  "S",
+  "AAA",
+  "AA",
+  "A",
+  "BBB",
+  "BB",
+  "B",
+  "C",
+  "D",
 ] as const;
 
 const SCOREHUB_BADGE_CODES = [
@@ -246,6 +260,9 @@ export async function loadBuiltinSkinBundle(
         }),
         loadRel(sh.designBarImage).then((img) => {
           if (img) assets.designBarImage = img;
+        }),
+        loadRel(sh.brandLogoImage).then((img) => {
+          if (img) assets.brandLogoImage = img;
         }),
       );
 
@@ -509,6 +526,9 @@ export async function loadSkinZipFromBlob(
       }),
       loadOptionalImage(sh.designBarImage).then((img) => {
         if (img) assets.designBarImage = img;
+      }),
+      loadOptionalImage(sh.brandLogoImage).then((img) => {
+        if (img) assets.brandLogoImage = img;
       }),
     );
 
