@@ -8,7 +8,7 @@ async function main() {
   const data = await loadB50Data(args);
   const items = buildPlaybackOrder(data);
 
-  const orderArg = args.order ? Number(args.order) : items.length; // default: B15 #1 finale
+  const orderArg = args.order ? Number(args.order) : items.length;
   const item =
     items.find((i) => i.orderIndex === orderArg) ??
     items.find((i) => i.entry.musicId === args.music) ??
@@ -16,6 +16,7 @@ async function main() {
 
   const outDir = resolve(process.cwd(), args["out-dir"] || "out/clips");
   const outputPath = join(outDir, item.clipFileName);
+  const ffmpegThreads = args["ffmpeg-threads"] ? Number(args["ffmpeg-threads"]) : undefined;
 
   console.log(
     `[RenderClip] Rendering #${item.orderIndex}/${items.length}: ${item.entry.section.toUpperCase()} #${item.entry.rank} - ${item.entry.title} (${item.entry.detailLevel})`,
@@ -26,13 +27,15 @@ async function main() {
     entry: item.entry,
     user: data.user,
     settings: data.settings,
+    theme: data.theme,
     orderIndex: item.orderIndex,
     totalCount: items.length,
     outputPath,
     preset: args.preset || "veryfast",
+    ffmpegThreads,
   });
 
-  console.log("[RenderClip] Done:", JSON.stringify(result, null, 2));
+  console.log("[RenderClip] Done:", JSON.stringify(result));
 }
 
 main().catch((err) => {

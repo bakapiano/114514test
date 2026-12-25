@@ -1,3 +1,6 @@
+export type MirrorModeOption = "none" | "horizontal" | "vertical" | "rotate180";
+export type ThemePresetId = "dark-neon" | "frost-glass" | "arcade-prism";
+
 export interface B50User {
   friendCode?: string;
   username?: string;
@@ -19,6 +22,28 @@ export interface B50RenderSettings {
   musicVolume: number;
   sfxVolume: number;
   audioFadeSec: number;
+  mirrorMode?: MirrorModeOption;
+  showFireworks?: boolean;
+  showHitEffect?: boolean;
+  pinkSlideStart?: boolean;
+  highlightExNotes?: boolean;
+}
+
+export interface B50ThemeConfig {
+  preset: ThemePresetId;
+  accentColor?: string;
+  showDxScore?: boolean;
+  showCharter?: boolean;
+  showProgressBar?: boolean;
+  commentFontSize?: number;
+}
+
+export interface SlideCardConfig {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  body?: string;
+  durationSec: number;
 }
 
 export interface B50Entry {
@@ -44,7 +69,10 @@ export interface B50Entry {
   fs: string | null; // fs | fsp | fsd | fsdp | sync
   rating: number;
   clipStartSec?: number;
+  clipDurationSec?: number;
+  hiSpeed?: number;
   comment?: string;
+  hidden?: boolean;
 }
 
 export interface B50Data {
@@ -52,12 +80,15 @@ export interface B50Data {
   generatedAt: string;
   user: B50User;
   settings: B50RenderSettings;
+  theme?: B50ThemeConfig;
+  opSlides?: SlideCardConfig[];
+  edSlides?: SlideCardConfig[];
   b15: B50Entry[];
   b35: B50Entry[];
 }
 
 export interface PlaybackOrderItem {
-  orderIndex: number; // 1..50 in video playback order
+  orderIndex: number; // 1..N in video playback order
   entry: B50Entry;
   clipFileName: string;
 }
@@ -72,15 +103,29 @@ export const DEFAULT_SETTINGS: B50RenderSettings = {
   musicVolume: 0.78,
   sfxVolume: 0.42,
   audioFadeSec: 0.8,
+  mirrorMode: "none",
+  showFireworks: true,
+  showHitEffect: true,
+  pinkSlideStart: false,
+  highlightExNotes: true,
+};
+
+export const DEFAULT_THEME: B50ThemeConfig = {
+  preset: "dark-neon",
+  accentColor: "",
+  showDxScore: true,
+  showCharter: true,
+  showProgressBar: true,
+  commentFontSize: 22,
 };
 
 /**
  * Standard B50 video playback order:
- * B35 #35 -> #1, then B15 #15 -> #1 (highest new chart as finale).
+ * Visible B35 (#35 -> #1), then visible B15 (#15 -> #1).
  */
 export function buildPlaybackOrder(data: B50Data): PlaybackOrderItem[] {
-  const b35Ordered = [...data.b35].sort((a, b) => b.rank - a.rank);
-  const b15Ordered = [...data.b15].sort((a, b) => b.rank - a.rank);
+  const b35Ordered = [...data.b35].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
+  const b15Ordered = [...data.b15].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
   const combined = [...b35Ordered, ...b15Ordered];
   return combined.map((entry, idx) => {
     const orderIndex = idx + 1;

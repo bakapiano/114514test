@@ -12,6 +12,13 @@ export interface ClipWindow {
   firstMs: number;
 }
 
+export interface DensityProfile {
+  bucketSec: number;
+  totalDurationSec: number;
+  buckets: number[];
+  maxDensity: number;
+}
+
 function noteWeight(note: Note): number {
   switch (note.type) {
     case "break":
@@ -36,6 +43,38 @@ function noteWeight(note: Note): number {
 export function getLeadInMs(bpm: number): number {
   const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
   return (60_000 * 4) / safeBpm;
+}
+
+/**
+ * Computes weighted note density per bucket in **audio seconds** (for waveform UI).
+ */
+export function computeDensityProfile(chart: Chart, bucketSec = 1.0): DensityProfile {
+  const leadInMs = getLeadInMs(chart.bpm);
+  const firstMs = chart.firstMs ?? 0;
+  const timeline = new TimingTimeline(chart.bpm, chart.bpmEvents);
+
+  let maxChartMs = timeline.msFromBeat(Math.max(4, chart.measures * 4));
+  for (const note of chart.notes) {
+    if (note.timingMs > maxChartMs) maxChartMs = note.timingMs;
+  }
+  const totalDurationSec = Math.max(15, (maxChartMs - leadInMs + firstMs) / 1000 + 2);
+  const numBuckets = Math.max(1, Math.ceil(totalDurationSec / bucketSec));
+  const buckets = new Array<number>(numBuckets).fill(0);
+
+  for (const note of chart.notes) {
+    const audioSec = (note.timingMs - leadInMs + firstMs) / 1000;
+    const idx = Math.floor(audioSec / bucketSec);
+    if (idx >= 0 && idx < numBuckets) {
+      buckets[idx] += noteWeight(note);
+    }
+  }
+
+  let maxDensity = 1;
+  for (const v of buckets) {
+    if (v > maxDensity) maxDensity = v;
+  }
+
+  return { bucketSec, totalDurationSec, buckets, maxDensity };
 }
 
 /**
@@ -79,7 +118,6 @@ export function selectHighlightWindow(
     }
   }
 
-  // Prefix sums for O(N) sliding window
   const prefix = new Float64Array(numBuckets + 1);
   for (let i = 0; i < numBuckets; i++) {
     prefix[i + 1] = prefix[i] + weights[i];
@@ -100,7 +138,6 @@ export function selectHighlightWindow(
   for (let b = minBucket; b <= maxBucket; b++) {
     const endB = Math.min(numBuckets, b + windowBuckets);
     const sum = prefix[endB] - prefix[b];
-    // Slight preference for middle-to-late chorus when density ties
     const progressRatio = (b - minBucket) / Math.max(1, maxBucket - minBucket);
     const score = sum * (1 + 0.08 * progressRatio);
     if (score > bestScore) {
@@ -110,12 +147,10 @@ export function selectHighlightWindow(
   }
 
   const rawStartMs = bestBucket * bucketMs;
-  // Snap to nearest whole measure (4 beats) for a clean rhythmic entrance
   const rawBeat = timeline.beatFromMs(rawStartMs);
   const snappedBeat = Math.max(4, Math.round(rawBeat / 4) * 4);
   let startChartMs = timeline.msFromBeat(snappedBeat);
 
-  // Ensure musicStartSec >= 0 and doesn't overrun the song end
   const minAllowedChartMs = leadInMs - firstMs;
   if (startChartMs < minAllowedChartMs) {
     startChartMs = minAllowedChartMs;

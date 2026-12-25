@@ -1,0 +1,24 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { resolve } from "node:path";
+
+export default defineConfig({
+  base: process.env.VITE_BASE ?? "/",
+  plugins: [react()],
+  resolve: {
+    alias: {
+      "@engine": resolve(__dirname, "../vendor/maimai-chart-engine/src/index.ts"),
+      "@shared-types": resolve(__dirname, "../src/types.ts"),
+      "@shared-highlight": resolve(__dirname, "../src/highlight.ts"),
+    },
+  },
+  server: {
+    fs: {
+      allow: [resolve(__dirname, "..")],
+    },
+  },
+  build: {
+    outDir: "dist",
+    sourcemap: false,
+  },
+});

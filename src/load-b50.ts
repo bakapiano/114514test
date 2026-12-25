@@ -1,6 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { DEFAULT_SETTINGS, type B50Data, type B50RenderSettings } from "./types";
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_THEME,
+  type B50Data,
+  type B50RenderSettings,
+  type B50ThemeConfig,
+} from "./types";
 
 export function parseArgs(argv: string[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -47,6 +53,11 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     ...(parsed.settings ?? {}),
   };
 
+  const theme: B50ThemeConfig = {
+    ...DEFAULT_THEME,
+    ...(parsed.theme ?? {}),
+  };
+
   if (args.width) settings.width = Number(args.width) || settings.width;
   if (args.height) settings.height = Number(args.height) || settings.height;
   if (args.fps) settings.fps = Number(args.fps) || settings.fps;
@@ -54,10 +65,13 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
   if (args["hi-speed"]) settings.hiSpeed = Number(args["hi-speed"]) || settings.hiSpeed;
 
   return {
-    schemaVersion: parsed.schemaVersion ?? 1,
+    schemaVersion: parsed.schemaVersion ?? 2,
     generatedAt: parsed.generatedAt ?? new Date().toISOString(),
     user: parsed.user,
     settings,
+    theme,
+    opSlides: parsed.opSlides ?? [],
+    edSlides: parsed.edSlides ?? [],
     b15: parsed.b15,
     b35: parsed.b35,
   };

@@ -1,6 +1,38 @@
 name: Render B50 Video
 
 on:
+  workflow_call:
+    inputs:
+      b50_url:
+        description: "Optional B50 JSON URL (leave empty to use data/b50.json)"
+        required: false
+        type: string
+        default: ""
+      resolution:
+        description: "Output resolution (1080p or 720p)"
+        required: false
+        type: string
+        default: "1080p"
+      fps:
+        description: "Frame rate (60 or 30)"
+        required: false
+        type: string
+        default: "60"
+      clip_duration:
+        description: "Seconds per song"
+        required: false
+        type: string
+        default: "12"
+      hi_speed:
+        description: "Chart note speed (hiSpeed)"
+        required: false
+        type: string
+        default: "7.0"
+      publish_release:
+        description: "Publish final MP4 to GitHub Release"
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       b50_url:
@@ -42,6 +74,7 @@ permissions:
 
 env:
   TOTAL_SHARDS: 10
+  SHARD_CONCURRENCY: 2
 
 jobs:
   config:
@@ -90,7 +123,7 @@ jobs:
           sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-dejavu-core
       - name: Install dependencies
         run: npm ci
-      - name: Render intro clip
+      - name: Render OP & ED slides
         env:
           B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
         run: |
@@ -101,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: b50-intro
-          path: out/clips/00_intro.mp4
+          path: out/clips/*.mp4
           retention-days: 1
 
   render-shards:
@@ -130,6 +163,7 @@ jobs:
           npm run render:shard -- \
             --shard "${{ matrix.shard }}" \
             --total-shards "${{ env.TOTAL_SHARDS }}" \
+            --concurrency "${{ env.SHARD_CONCURRENCY }}" \
             --width "${{ needs.config.outputs.width }}" \
             --height "${{ needs.config.outputs.height }}" \
             --fps "${{ needs.config.outputs.fps }}" \

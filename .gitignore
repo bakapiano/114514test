@@ -2,7 +2,9 @@ node_modules/
 .cache/
 out/
 dist/
+editor/dist/
 *.mp4
 *.pcm
 *.wav
 !assets/chart/*.wav
+!editor/public/assets/maimai/chart/*.wav

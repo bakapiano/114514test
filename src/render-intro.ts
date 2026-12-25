@@ -6,41 +6,31 @@ import { createCanvas, loadImage, type Image } from "@napi-rs/canvas";
 import { fetchCoverBuffer } from "./assets";
 import { CHANNELS, SAMPLE_RATE, writeSilentPcm } from "./audio";
 import { ensureFontsLoaded } from "./fonts";
-import { buildIntroFrameCanvas } from "./layout";
-import type { B50Data } from "./types";
+import { buildSlideFrameCanvas } from "./layout";
+import type { B50Data, SlideCardConfig } from "./types";
 
-export async function renderIntroClip(opts: {
+async function renderSingleSlideMp4(opts: {
   data: B50Data;
+  covers: Map<number, Image>;
   outputPath: string;
+  durationSec: number;
+  slide?: SlideCardConfig;
+  kind: "op" | "ed";
   preset?: string;
 }): Promise<void> {
-  ensureFontsLoaded();
-  const { width, height, fps, introDurationSec } = opts.data.settings;
+  const { width, height, fps } = opts.data.settings;
   await mkdir(dirname(opts.outputPath), { recursive: true });
 
-  // Fetch up to 50 covers with bounded concurrency
-  const entries = [...opts.data.b15, ...opts.data.b35];
-  const covers = new Map<number, Image>();
-  const queue = [...entries];
-  await Promise.all(
-    Array.from({ length: 6 }, async () => {
-      while (queue.length) {
-        const entry = queue.shift()!;
-        if (covers.has(entry.lxnsMusicId)) continue;
-        const buf = await fetchCoverBuffer(entry);
-        if (!buf) continue;
-        try {
-          covers.set(entry.lxnsMusicId, await loadImage(buf));
-        } catch {
-          // ignore bad cover
-        }
-      }
-    }),
+  const staticSlide = await buildSlideFrameCanvas(
+    opts.data,
+    opts.covers,
+    width,
+    height,
+    opts.slide,
+    opts.kind,
   );
-
-  const staticIntro = await buildIntroFrameCanvas(opts.data, covers, width, height);
-  const tempPcmPath = join(dirname(opts.outputPath), `.tmp_intro_${Date.now()}.pcm`);
-  await writeSilentPcm(tempPcmPath, introDurationSec);
+  const tempPcmPath = join(dirname(opts.outputPath), `.tmp_slide_${process.pid}_${Date.now()}.pcm`);
+  await writeSilentPcm(tempPcmPath, opts.durationSec);
 
   const ffmpegArgs = [
     "-y",
@@ -70,7 +60,7 @@ export async function renderIntroClip(opts: {
     "-preset",
     opts.preset ?? "veryfast",
     "-crf",
-    "19",
+    "20",
     "-pix_fmt",
     "yuv420p",
     "-c:a",
@@ -90,14 +80,14 @@ export async function renderIntroClip(opts: {
     ffmpeg.on("error", reject);
     ffmpeg.on("close", (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`ffmpeg intro failed (${code}): ${Buffer.concat(stderrChunks).toString("utf8")}`));
+      else reject(new Error(`ffmpeg slide failed (${code}): ${Buffer.concat(stderrChunks).toString("utf8")}`));
     });
   });
 
   const frameCanvas = createCanvas(width, height);
   const ctx = frameCanvas.getContext("2d");
-  const totalFrames = Math.round(introDurationSec * fps);
-  const fadeFrames = Math.round(0.6 * fps);
+  const totalFrames = Math.round(opts.durationSec * fps);
+  const fadeFrames = Math.min(Math.floor(totalFrames / 3), Math.round(0.6 * fps));
 
   try {
     for (let f = 0; f < totalFrames; f++) {
@@ -110,7 +100,7 @@ export async function renderIntroClip(opts: {
 
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-      ctx.drawImage(staticIntro, 0, 0);
+      ctx.drawImage(staticSlide, 0, 0);
       ctx.restore();
 
       const raw = frameCanvas.data();
@@ -123,4 +113,78 @@ export async function renderIntroClip(opts: {
   } finally {
     await unlink(tempPcmPath).catch(() => {});
   }
+}
+
+export async function renderIntroAndOutroClips(opts: {
+  data: B50Data;
+  outDir: string;
+  preset?: string;
+}): Promise<string[]> {
+  ensureFontsLoaded();
+  const entries = [...opts.data.b15, ...opts.data.b35];
+  const covers = new Map<number, Image>();
+  const queue = [...entries];
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      while (queue.length) {
+        const entry = queue.shift()!;
+        if (covers.has(entry.lxnsMusicId)) continue;
+        const buf = await fetchCoverBuffer(entry);
+        if (!buf) continue;
+        try {
+          covers.set(entry.lxnsMusicId, await loadImage(buf));
+        } catch {
+          // ignore bad cover
+        }
+      }
+    }),
+  );
+
+  const outputs: string[] = [];
+  const opSlides = opts.data.opSlides ?? [];
+  if (opSlides.length === 0) {
+    const out = join(opts.outDir, "00_op_00.mp4");
+    await renderSingleSlideMp4({
+      data: opts.data,
+      covers,
+      outputPath: out,
+      durationSec: opts.data.settings.introDurationSec || 5,
+      kind: "op",
+      preset: opts.preset,
+    });
+    outputs.push(out);
+  } else {
+    for (let i = 0; i < opSlides.length; i++) {
+      const slide = opSlides[i];
+      const out = join(opts.outDir, `00_op_${String(i).padStart(2, "0")}.mp4`);
+      await renderSingleSlideMp4({
+        data: opts.data,
+        covers,
+        outputPath: out,
+        durationSec: Math.max(1, slide.durationSec || 5),
+        slide,
+        kind: "op",
+        preset: opts.preset,
+      });
+      outputs.push(out);
+    }
+  }
+
+  const edSlides = opts.data.edSlides ?? [];
+  for (let i = 0; i < edSlides.length; i++) {
+    const slide = edSlides[i];
+    const out = join(opts.outDir, `99_ed_${String(i).padStart(2, "0")}.mp4`);
+    await renderSingleSlideMp4({
+      data: opts.data,
+      covers,
+      outputPath: out,
+      durationSec: Math.max(1, slide.durationSec || 5),
+      slide,
+      kind: "ed",
+      preset: opts.preset,
+    });
+    outputs.push(out);
+  }
+
+  return outputs;
 }

@@ -25,27 +25,31 @@ async function main() {
   const outputPath = resolve(process.cwd(), args.output || "out/b50.mp4");
   await mkdir(dirname(outputPath), { recursive: true });
 
+  const presentFiles = existsSync(clipsDir) ? await readdir(clipsDir) : [];
+  const opFiles = presentFiles
+    .filter((f) => /^00_(intro|op_\d+)\.mp4$/.test(f))
+    .sort()
+    .map((f) => join(clipsDir, f));
+  const edFiles = presentFiles
+    .filter((f) => /^99_ed_\d+\.mp4$/.test(f))
+    .sort()
+    .map((f) => join(clipsDir, f));
+
   const ordered = buildPlaybackOrder(data);
-  const files: string[] = [];
-
-  const introPath = join(clipsDir, "00_intro.mp4");
-  if (existsSync(introPath)) {
-    files.push(introPath);
-  }
-
+  const songFiles: string[] = [];
   const missing: string[] = [];
   for (const item of ordered) {
     const clipPath = join(clipsDir, item.clipFileName);
     if (existsSync(clipPath)) {
-      files.push(clipPath);
+      songFiles.push(clipPath);
     } else {
       missing.push(item.clipFileName);
     }
   }
 
+  const files = [...opFiles, ...songFiles, ...edFiles];
   if (files.length === 0) {
-    const found = existsSync(clipsDir) ? await readdir(clipsDir) : [];
-    throw new Error(`No clips found in ${clipsDir} (files present: ${found.join(", ")})`);
+    throw new Error(`No clips found in ${clipsDir} (files present: ${presentFiles.join(", ")})`);
   }
   if (missing.length > 0) {
     console.warn(`[Merge] Missing ${missing.length} clips: ${missing.join(", ")}`);
@@ -58,7 +62,9 @@ async function main() {
   await writeFile(concatListPath, listContent + "\n", "utf8");
 
   const t0 = Date.now();
-  console.log(`[Merge] Losslessly concatenating ${files.length} clips -> ${outputPath}...`);
+  console.log(
+    `[Merge] Losslessly concatenating ${opFiles.length} OP + ${songFiles.length} songs + ${edFiles.length} ED -> ${outputPath}...`,
+  );
   await runFfmpeg([
     "-y",
     "-hide_banner",

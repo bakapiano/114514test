@@ -16,7 +16,13 @@ import { ensureFontsLoaded } from "./fonts";
 import { selectHighlightWindow, type ClipWindow } from "./highlight";
 import { buildClipStaticBackdrop, drawProgressBar } from "./layout";
 import { installCanvasShims } from "./shim";
-import type { B50Entry, B50RenderSettings, B50User } from "./types";
+import {
+  DEFAULT_THEME,
+  type B50Entry,
+  type B50RenderSettings,
+  type B50ThemeConfig,
+  type B50User,
+} from "./types";
 
 export interface RenderClipResult {
   outputPath: string;
@@ -34,16 +40,28 @@ export async function renderSingleClip(opts: {
   entry: B50Entry;
   user: B50User;
   settings: B50RenderSettings;
+  theme?: B50ThemeConfig;
   orderIndex: number;
   totalCount: number;
   outputPath: string;
   preset?: string;
+  ffmpegThreads?: number;
 }): Promise<RenderClipResult> {
   const t0 = Date.now();
   installCanvasShims(opts.assetRoot);
   ensureFontsLoaded();
 
-  const { width, height, fps, clipDurationSec } = opts.settings;
+  const { width, height, fps } = opts.settings;
+  const clipDurationSec =
+    typeof opts.entry.clipDurationSec === "number" && opts.entry.clipDurationSec > 1
+      ? opts.entry.clipDurationSec
+      : opts.settings.clipDurationSec;
+  const hiSpeed =
+    typeof opts.entry.hiSpeed === "number" && opts.entry.hiSpeed > 0
+      ? opts.entry.hiSpeed
+      : opts.settings.hiSpeed;
+  const theme = { ...DEFAULT_THEME, ...(opts.theme ?? {}) };
+
   await mkdir(dirname(opts.outputPath), { recursive: true });
 
   // 1. Fetch chart, music, cover concurrently
@@ -53,7 +71,7 @@ export async function renderSingleClip(opts: {
     fetchCoverBuffer(opts.entry),
   ]);
 
-  // 2. Parse simai chart (maimai-score-hub chartIndex 0..4 => Simai ChartDifficulty 2..6)
+  // 2. Parse simai chart (chartIndex 0..4 => Simai ChartDifficulty 2..6)
   let chart: Chart | null = null;
   if (simaiText) {
     const simaiDiff = (opts.entry.chartIndex + 2) as ChartDifficulty;
@@ -78,7 +96,7 @@ export async function renderSingleClip(opts: {
       };
 
   // 4. Mix audio (original music + hit sounds) to temp PCM file
-  const tempPcmPath = join(dirname(opts.outputPath), `.tmp_${opts.orderIndex}_${Date.now()}.pcm`);
+  const tempPcmPath = join(dirname(opts.outputPath), `.tmp_${opts.orderIndex}_${process.pid}_${Date.now()}.pcm`);
   await renderMixedClipAudio({
     assetRoot: opts.assetRoot,
     musicPath,
@@ -91,7 +109,7 @@ export async function renderSingleClip(opts: {
     outputPcmPath: tempPcmPath,
   });
 
-  // 5. Render static backdrop + left score card once
+  // 5. Render static backdrop + left score card + comment box once
   const { canvas: bgCanvas, metrics } = await buildClipStaticBackdrop(
     opts.entry,
     opts.user,
@@ -100,6 +118,7 @@ export async function renderSingleClip(opts: {
     coverBuf,
     width,
     height,
+    theme,
   );
 
   // 6. Setup offscreen MainRenderer on its own square canvas
@@ -113,18 +132,18 @@ export async function renderSingleClip(opts: {
       showStatistics: false,
     });
     renderer.resizeToSize(metrics.chartSize, 1);
-    renderer.setHiSpeed(opts.settings.hiSpeed);
+    renderer.setHiSpeed(hiSpeed);
     renderer.setAlwaysKeepHiSpeed(false);
     renderer.setSlideDelay(0);
     renderer.setPlaybackSpeed(1);
     renderer.setSlideRotation(true);
-    renderer.setMirrorMode("none");
+    renderer.setMirrorMode(opts.settings.mirrorMode ?? "none");
     renderer.setJudgmentLineDesign("sensor");
-    renderer.setPinkSlideStart(false);
-    renderer.setHighlightExNotes(true);
+    renderer.setPinkSlideStart(opts.settings.pinkSlideStart ?? false);
+    renderer.setHighlightExNotes(opts.settings.highlightExNotes ?? true);
     renderer.setNormalColorBreakSlide(false);
-    renderer.setShowFireworks(true);
-    renderer.setShowHitEffect(true);
+    renderer.setShowFireworks(opts.settings.showFireworks ?? true);
+    renderer.setShowHitEffect(opts.settings.showHitEffect ?? true);
     timeline = new TimingTimeline(chart.bpm, chart.bpmEvents);
   }
 
@@ -157,9 +176,10 @@ export async function renderSingleClip(opts: {
     "-preset",
     opts.preset ?? "veryfast",
     "-crf",
-    "19",
+    "20",
     "-pix_fmt",
     "yuv420p",
+    ...(opts.ffmpegThreads ? ["-threads", String(opts.ffmpegThreads)] : []),
     "-c:a",
     "aac",
     "-b:a",
@@ -186,7 +206,6 @@ export async function renderSingleClip(opts: {
   const frameCanvas = createCanvas(width, height);
   const frameCtx = frameCanvas.getContext("2d");
   const totalFrames = Math.round(clipDurationSec * fps);
-  const accentColor = opts.entry.section === "b15" ? "#38bdf8" : "#f472b6";
   const stageCx = metrics.chartX + metrics.chartSize / 2;
   const stageCy = metrics.chartY + metrics.chartSize / 2;
   const stageClipR = metrics.chartSize * 0.495;
@@ -208,17 +227,18 @@ export async function renderSingleClip(opts: {
         frameCtx.drawImage(chartCanvas, metrics.chartX, metrics.chartY);
         frameCtx.restore();
 
-        // Subtle outer cabinet bezel ring
         frameCtx.save();
         frameCtx.beginPath();
         frameCtx.arc(stageCx, stageCy, stageClipR, 0, Math.PI * 2);
         frameCtx.lineWidth = Math.max(2, (height / 1080) * 3);
-        frameCtx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+        frameCtx.strokeStyle = metrics.stageRingColor;
         frameCtx.stroke();
         frameCtx.restore();
       }
 
-      drawProgressBar(frameCtx, width, height, progress, accentColor);
+      if (theme.showProgressBar !== false) {
+        drawProgressBar(frameCtx, width, height, progress, metrics.accentColor);
+      }
 
       const rawRgba = frameCanvas.data();
       if (!ffmpeg.stdin.write(rawRgba)) {
