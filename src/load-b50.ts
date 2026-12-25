@@ -1,0 +1,64 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { DEFAULT_SETTINGS, type B50Data, type B50RenderSettings } from "./types";
+
+export function parseArgs(argv: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith("--")) continue;
+    const eq = arg.indexOf("=");
+    if (eq !== -1) {
+      out[arg.slice(2, eq)] = arg.slice(eq + 1);
+    } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+      out[arg.slice(2)] = argv[++i];
+    } else {
+      out[arg.slice(2)] = "true";
+    }
+  }
+  return out;
+}
+
+export async function loadB50Data(args: Record<string, string>): Promise<B50Data> {
+  const inputUrl = args["b50-url"] || process.env.B50_INPUT_URL || "";
+  let raw: string;
+
+  if (inputUrl && /^https?:\/\//i.test(inputUrl)) {
+    const res = await fetch(inputUrl, {
+      headers: { "User-Agent": "maimai-b50-video-template/1.0" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch B50 JSON from ${inputUrl}: HTTP ${res.status}`);
+    }
+    raw = await res.text();
+  } else {
+    const inputPath = resolve(process.cwd(), args.input || "data/b50.json");
+    raw = await readFile(inputPath, "utf8");
+  }
+
+  const parsed = JSON.parse(raw) as Partial<B50Data>;
+  if (!parsed.user || !Array.isArray(parsed.b15) || !Array.isArray(parsed.b35)) {
+    throw new Error("Invalid b50.json: missing user, b15, or b35");
+  }
+
+  const settings: B50RenderSettings = {
+    ...DEFAULT_SETTINGS,
+    ...(parsed.settings ?? {}),
+  };
+
+  if (args.width) settings.width = Number(args.width) || settings.width;
+  if (args.height) settings.height = Number(args.height) || settings.height;
+  if (args.fps) settings.fps = Number(args.fps) || settings.fps;
+  if (args.duration) settings.clipDurationSec = Number(args.duration) || settings.clipDurationSec;
+  if (args["hi-speed"]) settings.hiSpeed = Number(args["hi-speed"]) || settings.hiSpeed;
+
+  return {
+    schemaVersion: parsed.schemaVersion ?? 1,
+    generatedAt: parsed.generatedAt ?? new Date().toISOString(),
+    user: parsed.user,
+    settings,
+    b15: parsed.b15,
+    b35: parsed.b35,
+  };
+}

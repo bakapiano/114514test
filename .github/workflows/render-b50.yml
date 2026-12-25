@@ -1,0 +1,187 @@
+name: Render B50 Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      b50_url:
+        description: "Optional B50 JSON URL (leave empty to use data/b50.json)"
+        required: false
+        default: ""
+      resolution:
+        description: "Output resolution"
+        type: choice
+        default: "1080p"
+        options:
+          - "1080p"
+          - "720p"
+      fps:
+        description: "Frame rate"
+        type: choice
+        default: "60"
+        options:
+          - "60"
+          - "30"
+      clip_duration:
+        description: "Seconds per song"
+        required: false
+        default: "12"
+      hi_speed:
+        description: "Chart note speed (hiSpeed)"
+        required: false
+        default: "7.0"
+      publish_release:
+        description: "Publish final MP4 to GitHub Release"
+        type: boolean
+        default: true
+  push:
+    paths:
+      - "data/b50.json"
+
+permissions:
+  contents: write
+
+env:
+  TOTAL_SHARDS: 10
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    outputs:
+      width: ${{ steps.resolve.outputs.width }}
+      height: ${{ steps.resolve.outputs.height }}
+      fps: ${{ steps.resolve.outputs.fps }}
+      duration: ${{ steps.resolve.outputs.duration }}
+      hi_speed: ${{ steps.resolve.outputs.hi_speed }}
+      b50_url: ${{ steps.resolve.outputs.b50_url }}
+      publish_release: ${{ steps.resolve.outputs.publish_release }}
+    steps:
+      - id: resolve
+        run: |
+          RES="${{ inputs.resolution || '1080p' }}"
+          if [ "$RES" = "720p" ]; then
+            echo "width=1280" >> "$GITHUB_OUTPUT"
+            echo "height=720" >> "$GITHUB_OUTPUT"
+          else
+            echo "width=1920" >> "$GITHUB_OUTPUT"
+            echo "height=1080" >> "$GITHUB_OUTPUT"
+          fi
+          echo "fps=${{ inputs.fps || '60' }}" >> "$GITHUB_OUTPUT"
+          echo "duration=${{ inputs.clip_duration || '12' }}" >> "$GITHUB_OUTPUT"
+          echo "hi_speed=${{ inputs.hi_speed || '7.0' }}" >> "$GITHUB_OUTPUT"
+          echo "b50_url=${{ inputs.b50_url || '' }}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish_release }}" = "true" ]; then
+            echo "publish_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  render-intro:
+    needs: config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install CJK fonts & FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-dejavu-core
+      - name: Install dependencies
+        run: npm ci
+      - name: Render intro clip
+        env:
+          B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
+        run: |
+          npm run render:intro -- \
+            --width "${{ needs.config.outputs.width }}" \
+            --height "${{ needs.config.outputs.height }}" \
+            --fps "${{ needs.config.outputs.fps }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b50-intro
+          path: out/clips/00_intro.mp4
+          retention-days: 1
+
+  render-shards:
+    needs: config
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install CJK fonts & FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-dejavu-core
+      - name: Install dependencies
+        run: npm ci
+      - name: Render shard ${{ matrix.shard }}
+        env:
+          B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
+        run: |
+          npm run render:shard -- \
+            --shard "${{ matrix.shard }}" \
+            --total-shards "${{ env.TOTAL_SHARDS }}" \
+            --width "${{ needs.config.outputs.width }}" \
+            --height "${{ needs.config.outputs.height }}" \
+            --fps "${{ needs.config.outputs.fps }}" \
+            --duration "${{ needs.config.outputs.duration }}" \
+            --hi-speed "${{ needs.config.outputs.hi_speed }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b50-shard-${{ matrix.shard }}
+          path: out/clips/
+          retention-days: 1
+
+  merge-and-publish:
+    needs: [config, render-intro, render-shards]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Install dependencies
+        run: npm ci
+      - name: Download all clip artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: out/clips
+          pattern: b50-*
+          merge-multiple: true
+      - name: Concatenate clips into final B50 MP4
+        env:
+          B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
+        run: |
+          npm run merge -- --clips-dir out/clips --output out/b50.mp4
+          ls -lh out/b50.mp4
+      - name: Upload final B50 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maimai-b50-video
+          path: out/b50.mp4
+          retention-days: 7
+      - name: Publish GitHub Release
+        if: needs.config.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="b50-$(date -u +%Y%m%d-%H%M%S)"
+          RATING=$(node -e "const d = require('./data/b50.json'); console.log(d.user?.rating || '');")
+          NAME=$(node -e "const d = require('./data/b50.json'); console.log(d.user?.displayName || d.user?.username || 'Player');")
+          TITLE="B50 Video — ${NAME} (Rating ${RATING}) [${TAG}]"
+          NOTES="Automatically rendered via GitHub Actions (${{ needs.config.outputs.width }}x${{ needs.config.outputs.height }} @ ${{ needs.config.outputs.fps }}fps, ${{ needs.config.outputs.duration }}s/song)."
+          gh release create "$TAG" out/b50.mp4 --title "$TITLE" --notes "$NOTES"

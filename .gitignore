@@ -1,0 +1,8 @@
+node_modules/
+.cache/
+out/
+dist/
+*.mp4
+*.pcm
+*.wav
+!assets/chart/*.wav
