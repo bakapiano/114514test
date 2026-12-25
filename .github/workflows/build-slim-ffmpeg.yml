@@ -115,6 +115,7 @@ jobs:
             --disable-everything \
             --disable-doc \
             --disable-debug \
+            --disable-postproc \
             --disable-programs \
             --enable-ffmpeg \
             --disable-network \
@@ -154,7 +155,7 @@ jobs:
             CONFIG_COLOR_FILTER \
             CONFIG_SCALE_FILTER \
             CONFIG_ARESAMPLE_FILTER \
-            CONFIG_W32THREADS; do
+            HAVE_W32THREADS; do
             if ! grep -Eq "^#define ${sym} 1$" config_components.h config.h; then
               echo "ERROR: Required FFmpeg component ${sym} is NOT enabled!"
               exit 1
