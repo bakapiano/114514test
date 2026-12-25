@@ -1,11 +1,11 @@
 use serde::Deserialize;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Debug, Deserialize)]
@@ -19,6 +19,7 @@ struct BridgePaths {
     server_script: PathBuf,
     project_root: PathBuf,
     editor_dist: Option<PathBuf>,
+    resolution_source: &'static str,
 }
 
 struct BridgeState {
@@ -26,14 +27,27 @@ struct BridgeState {
     ready_file: Mutex<Option<PathBuf>>,
 }
 
+fn desktop_log_path() -> PathBuf {
+    std::env::temp_dir().join("maimai-b50-studio-desktop.log")
+}
+
+fn bridge_output_log_path() -> PathBuf {
+    std::env::temp_dir().join("maimai-b50-studio-bridge.log")
+}
+
 fn log_line(msg: &str) {
-    eprintln!("[Tauri] {msg}");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[ts={ts} pid={}] {msg}", std::process::id());
+    eprintln!("[Tauri] {line}");
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(std::env::temp_dir().join("b50-studio-desktop.log"))
+        .open(desktop_log_path())
     {
-        let _ = writeln!(f, "[pid={}] {msg}", std::process::id());
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -43,7 +57,7 @@ fn is_project_root(dir: &Path) -> bool {
         && dir.join("desktop").join("server.mjs").is_file()
 }
 
-fn build_paths_from_root(root: PathBuf) -> BridgePaths {
+fn build_paths_from_root(root: PathBuf, source: &'static str) -> BridgePaths {
     let server_script = root.join("desktop").join("server.mjs");
     let dist = root.join("editor").join("dist");
     let editor_dist = if dist.join("index.html").is_file() {
@@ -55,6 +69,7 @@ fn build_paths_from_root(root: PathBuf) -> BridgePaths {
         server_script,
         project_root: root,
         editor_dist,
+        resolution_source: source,
     }
 }
 
@@ -75,7 +90,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
     if let Ok(env_root) = std::env::var("B50_STUDIO_ROOT") {
         let p = PathBuf::from(env_root);
         if is_project_root(&p) {
-            return build_paths_from_root(p);
+            return build_paths_from_root(p, "env:B50_STUDIO_ROOT");
         }
     }
 
@@ -83,7 +98,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             if let Some(root) = search_ancestors_for_root(exe_dir, 6) {
-                return build_paths_from_root(root);
+                return build_paths_from_root(root, "exe_ancestors");
             }
         }
     }
@@ -91,7 +106,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
     // 3. Walk up from current working directory
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(root) = search_ancestors_for_root(&cwd, 6) {
-            return build_paths_from_root(root);
+            return build_paths_from_root(root, "cwd_ancestors");
         }
     }
 
@@ -99,7 +114,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         if is_project_root(repo_root) {
-            return build_paths_from_root(repo_root.to_path_buf());
+            return build_paths_from_root(repo_root.to_path_buf(), "compile_time_repo_root");
         }
     }
 
@@ -119,6 +134,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
                     server_script: candidate,
                     project_root,
                     editor_dist: None,
+                    resolution_source: "bundled_resource",
                 };
             }
         }
@@ -129,28 +145,40 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
         .and_then(|p| p.parent())
         .unwrap_or(&manifest_dir)
         .to_path_buf();
-    build_paths_from_root(fallback_root)
+    build_paths_from_root(fallback_root, "fallback_unresolved")
 }
 
 fn find_node_executable() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        for candidate in [
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if Command::new("node")
+            .arg("--version")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            return PathBuf::from("node");
+        }
+
+        let mut candidates = vec![
             PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
             PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
-        ] {
+            PathBuf::from(r"D:\nodejs\node.exe"),
+        ];
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local_app_data).join("Programs").join("nodejs").join("node.exe"));
+        }
+        if let Ok(nvm_symlink) = std::env::var("NVM_SYMLINK") {
+            candidates.push(PathBuf::from(nvm_symlink).join("node.exe"));
+        }
+        for candidate in candidates {
             if candidate.is_file() {
-                // Still prefer PATH `node` if available, falling back to standard install path
-                if Command::new("node")
-                    .arg("--version")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok()
-                {
-                    return PathBuf::from("node");
-                }
                 return candidate;
             }
         }
@@ -175,20 +203,67 @@ fn terminate_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn read_tail(path: &Path, max_chars: usize) -> String {
+    match fs::read_to_string(path) {
+        Ok(s) => {
+            if s.len() <= max_chars {
+                s.trim().to_string()
+            } else {
+                s[s.len() - max_chars..].trim().to_string()
+            }
+        }
+        Err(_) => String::new(),
+    }
+}
+
 fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, PathBuf), String> {
+    let exe_display = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "<unknown>".into());
+    let cwd_display = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "<unknown>".into());
+    let node_bin = find_node_executable();
+
+    log_line(&format!(
+        "Startup diagnostics: exe={} | cwd={} | source={} | repoRoot={} | serverScript={} (exists={}) | editorDist={} | node={}",
+        exe_display,
+        cwd_display,
+        paths.resolution_source,
+        paths.project_root.display(),
+        paths.server_script.display(),
+        paths.server_script.is_file(),
+        paths
+            .editor_dist
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<none>".into()),
+        node_bin.display()
+    ));
+
+    if !paths.server_script.is_file() {
+        return Err(format!(
+            "desktop/server.mjs not found at {} (set B50_STUDIO_ROOT env var to your repo folder)",
+            paths.server_script.display()
+        ));
+    }
+
     let ready_file = std::env::temp_dir().join(format!(
         "b50-studio-ready-{}.json",
         std::process::id()
     ));
     let _ = fs::remove_file(&ready_file);
 
-    let node_bin = find_node_executable();
-    log_line(&format!(
-        "Starting local bridge: node={} script={} cwd={}",
-        node_bin.display(),
-        paths.server_script.display(),
-        paths.project_root.display()
-    ));
+    let bridge_log = bridge_output_log_path();
+    let stdout_stdio = File::create(&bridge_log)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let stderr_stdio = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&bridge_log)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
 
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&paths.server_script)
@@ -198,8 +273,8 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
         .arg(&ready_file)
         .current_dir(&paths.project_root)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(stdout_stdio)
+        .stderr(stderr_stdio);
 
     if let Some(ref dist_dir) = paths.editor_dist {
         cmd.arg("--editor-dist").arg(dist_dir);
@@ -212,21 +287,30 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn local Node bridge (`{}`): {e}", node_bin.display()))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "Failed to spawn local Node bridge (`{}`): {e}. Ensure Node.js 22+ is installed.",
+            node_bin.display()
+        )
+    })?;
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
+            let tail = read_tail(&bridge_log, 600);
             return Err(format!(
-                "Local Node bridge exited early with status: {status}"
+                "Local Node bridge exited early ({status}). Bridge output: {tail}"
             ));
         }
         if let Ok(raw) = fs::read_to_string(&ready_file) {
             if let Ok(info) = serde_json::from_str::<BridgeReadyInfo>(&raw) {
                 if !info.url.is_empty() {
-                    log_line(&format!("Local bridge ready at {}", info.url));
+                    log_line(&format!(
+                        "Local bridge ready at {} (childPid={}, bridgeLog={})",
+                        info.url,
+                        child.id(),
+                        bridge_log.display()
+                    ));
                     return Ok((child, info, ready_file));
                 }
             }
@@ -235,7 +319,10 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
     }
 
     terminate_child(&mut child);
-    Err("Timed out waiting for local desktop bridge server".into())
+    let tail = read_tail(&bridge_log, 600);
+    Err(format!(
+        "Timed out waiting for local desktop bridge server. Bridge output: {tail}"
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -249,7 +336,7 @@ pub fn run() {
         .manage(bridge_state)
         .setup(|app| {
             let paths = locate_bridge_paths(app);
-            let (webview_url, init_script) = match start_local_bridge(&paths) {
+            let (webview_url, init_script, window_title) = match start_local_bridge(&paths) {
                 Ok((child, info, ready_file)) => {
                     let state = app.state::<BridgeState>();
                     if let Ok(mut guard) = state.child.lock() {
@@ -266,25 +353,47 @@ pub fn run() {
                     match Url::parse(&info.url) {
                         Ok(parsed_url) => {
                             log_line(&format!(
-                                "Creating WebView2 window directly on {}",
+                                "Final WebView URL: {} (Desktop mode active)",
                                 parsed_url
                             ));
-                            (WebviewUrl::External(parsed_url), Some(script))
+                            (
+                                WebviewUrl::External(parsed_url),
+                                Some(script),
+                                "maimai B50 Video Studio (Desktop)".to_string(),
+                            )
                         }
                         Err(e) => {
                             log_line(&format!("Invalid bridge URL '{}': {e}", info.url));
-                            (WebviewUrl::App("index.html".into()), Some(script))
+                            (
+                                WebviewUrl::App("index.html".into()),
+                                Some(script),
+                                "maimai B50 Video Studio (Desktop)".to_string(),
+                            )
                         }
                     }
                 }
                 Err(err) => {
-                    log_line(&format!("Failed to start local desktop bridge: {err}"));
-                    (WebviewUrl::App("index.html".into()), None)
+                    log_line(&format!("ERROR starting local desktop bridge: {err}"));
+                    log_line("Final WebView URL: app://index.html (FALLBACK — local bridge unavailable)");
+                    let banner_msg = format!(
+                        "桌面本地渲染服务启动失败：{}（详细日志：{}）",
+                        err,
+                        desktop_log_path().display()
+                    );
+                    let err_script = format!(
+                        "window.__B50_DESKTOP_BRIDGE_ERROR__ = {:?}; window.addEventListener('DOMContentLoaded', () => {{ const d = document.createElement('div'); d.style.cssText = 'position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;border-radius:10px;padding:10px 14px;font:12px/1.5 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45)'; d.textContent = window.__B50_DESKTOP_BRIDGE_ERROR__; document.body.appendChild(d); }});",
+                        banner_msg
+                    );
+                    (
+                        WebviewUrl::App("index.html".into()),
+                        Some(err_script),
+                        "maimai B50 Video Studio (Desktop — Local Bridge Error)".to_string(),
+                    )
                 }
             };
 
             let mut builder = WebviewWindowBuilder::new(app, "main", webview_url)
-                .title("maimai B50 Video Studio (Desktop)")
+                .title(window_title)
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(1024.0, 680.0)
                 .resizable(true)

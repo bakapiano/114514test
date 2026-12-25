@@ -1156,7 +1156,7 @@ async function serveStaticEditor(req, res, pathname) {
     res.writeHead(200, {
       "Content-Type": mime,
       "Content-Length": Buffer.byteLength(html),
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
     });
     res.end(html);
     return;
