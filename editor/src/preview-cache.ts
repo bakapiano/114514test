@@ -1,0 +1,146 @@
+import {
+  parseSimaiChart,
+  prepareAudioEvents,
+  type Chart,
+  type ChartDifficulty,
+  type PreparedAudioEvent,
+} from "@engine";
+import type { StudioAdapter } from "./adapter";
+
+const simaiTextCache = new Map<number, string | null>();
+const simaiInFlight = new Map<number, Promise<string | null>>();
+
+export interface ParsedChartBundle {
+  chart: Chart;
+  preparedEvents: PreparedAudioEvent[];
+}
+
+const parsedChartCache = new Map<string, ParsedChartBundle | null>();
+
+export async function loadSimaiCached(chartId: number): Promise<string | null> {
+  if (simaiTextCache.has(chartId)) return simaiTextCache.get(chartId) ?? null;
+  const existing = simaiInFlight.get(chartId);
+  if (existing) return existing;
+
+  const p = (async () => {
+    try {
+      const res = await fetch(`https://assets2.lxns.net/maimai/chart/${chartId}.txt`);
+      if (!res.ok) {
+        simaiTextCache.set(chartId, null);
+        return null;
+      }
+      const text = await res.text();
+      simaiTextCache.set(chartId, text);
+      return text;
+    } catch {
+      return null;
+    } finally {
+      simaiInFlight.delete(chartId);
+    }
+  })();
+
+  simaiInFlight.set(chartId, p);
+  return p;
+}
+
+export async function loadParsedChartCached(
+  chartId: number,
+  chartIndex: number,
+): Promise<ParsedChartBundle | null> {
+  const key = `${chartId}_${chartIndex}`;
+  if (parsedChartCache.has(key)) return parsedChartCache.get(key) ?? null;
+  const text = await loadSimaiCached(chartId);
+  if (!text) return null;
+  try {
+    const diff = (chartIndex + 2) as ChartDifficulty;
+    const chart = parseSimaiChart(text, diff);
+    const preparedEvents = prepareAudioEvents(chart.notes);
+    const bundle: ParsedChartBundle = { chart, preparedEvents };
+    parsedChartCache.set(key, bundle);
+    return bundle;
+  } catch {
+    parsedChartCache.set(key, null);
+    return null;
+  }
+}
+
+const coverImageCache = new Map<string, HTMLImageElement>();
+const coverInFlight = new Map<string, Promise<HTMLImageElement | null>>();
+
+export function getCachedCoverImage(lxnsMusicId: number): HTMLImageElement | null {
+  return coverImageCache.get(String(lxnsMusicId)) ?? null;
+}
+
+/**
+ * Loads a song cover via CORS-safe BFF / Desktop cover proxy first (so canvas.toBlob / captureStream
+ * stays untainted), gracefully falling back to Lxns & Diving-Fish CDNs.
+ */
+export async function loadCoverImageCached(
+  adapter: StudioAdapter,
+  lxnsMusicId: number,
+  musicId: string,
+): Promise<HTMLImageElement | null> {
+  const key = String(lxnsMusicId);
+  const cached = coverImageCache.get(key);
+  if (cached && cached.complete && cached.naturalWidth > 0) return cached;
+
+  const existing = coverInFlight.get(key);
+  if (existing) return existing;
+
+  const p = new Promise<HTMLImageElement | null>((resolve) => {
+    const candidates: Array<{ url: string; cors: boolean }> = [
+      { url: adapter.getCoverUrl(lxnsMusicId), cors: true },
+      { url: `https://assets.lxns.net/maimai/jacket/${lxnsMusicId}.png`, cors: false },
+      { url: `https://www.diving-fish.com/covers/${musicId.padStart(5, "0")}.png`, cors: false },
+    ];
+    let idx = 0;
+
+    const tryNext = () => {
+      if (idx >= candidates.length) {
+        coverInFlight.delete(key);
+        resolve(null);
+        return;
+      }
+      const cand = candidates[idx++];
+      const img = new Image();
+      if (cand.cors) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        coverImageCache.set(key, img);
+        coverInFlight.delete(key);
+        resolve(img);
+      };
+      img.onerror = () => tryNext();
+      img.src = cand.url;
+    };
+
+    tryNext();
+  });
+
+  coverInFlight.set(key, p);
+  return p;
+}
+
+export function getMusicAudioUrl(lxnsMusicId: number): string {
+  return `https://assets2.lxns.net/maimai/music/${lxnsMusicId}.mp3`;
+}
+
+/**
+ * Picks the best supported MediaRecorder MIME type in the current browser.
+ */
+export function pickRecorderMimeType(): { mimeType: string; ext: string } {
+  if (typeof MediaRecorder === "undefined") {
+    throw new Error("当前浏览器不支持 MediaRecorder API");
+  }
+  const candidates: Array<{ mimeType: string; ext: string }> = [
+    { mimeType: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", ext: "mp4" },
+    { mimeType: "video/mp4", ext: "mp4" },
+    { mimeType: "video/webm;codecs=vp9,opus", ext: "webm" },
+    { mimeType: "video/webm;codecs=vp8,opus", ext: "webm" },
+    { mimeType: "video/webm;codecs=vp9", ext: "webm" },
+    { mimeType: "video/webm", ext: "webm" },
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
+  }
+  return { mimeType: "", ext: "webm" };
+}

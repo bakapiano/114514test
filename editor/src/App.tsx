@@ -9,6 +9,7 @@ import {
   FileArchive,
   Film,
   Package,
+  Play,
   Plus,
   RotateCcw,
   Trash2,
@@ -26,7 +27,7 @@ import {
   type ThemePresetId,
 } from "@shared-types";
 import { getBuiltinSkinManifest } from "@skin-renderer";
-import type { SkinLoadedAssets } from "@skin-types";
+import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import {
   detectStudioAdapterSync,
   subscribeDesktopAdapter,
@@ -40,11 +41,13 @@ import {
   type CustomSkinZipHandle,
 } from "./components/ExportModal";
 import { ImportModal } from "./components/ImportModal";
+import { SequencePreviewModal } from "./components/SequencePreviewModal";
 import { StagePreview } from "./components/StagePreview";
 import { getGitHubUser, type GitHubUser } from "./github-api";
 import { importFromUrl, normalizeB50Json } from "./importers";
 import {
   generateSkinTemplateZip,
+  loadBuiltinSkinBundle,
   loadSkinZipFromBlob,
   type LoadedBrowserSkin,
 } from "./skin-pack";
@@ -67,15 +70,21 @@ export default function App() {
   } | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showSequencePreview, setShowSequencePreview] = useState(false);
   const [saveStatus, setSaveStatus] = useState("加载中...");
 
   // GitHub OAuth session state
   const [ghToken, setGhToken] = useState(() => localStorage.getItem(GH_TOKEN_STORAGE) || "");
   const [ghUser, setGhUser] = useState<GitHubUser | null>(null);
 
-  // Custom .zip Skin Pack state
+  // Custom .zip Skin Pack + Built-in static Skin Pack assets state
   const [customSkin, setCustomSkin] = useState<LoadedBrowserSkin | null>(null);
   const [customSkinZip, setCustomSkinZip] = useState<CustomSkinZipHandle | null>(null);
+  const [builtinBundle, setBuiltinBundle] = useState<{
+    id: string;
+    manifest: SkinManifest;
+    assets: SkinLoadedAssets;
+  } | null>(null);
   const [skinError, setSkinError] = useState("");
   const [skinDragging, setSkinDragging] = useState(false);
   const [skinVersion, setSkinVersion] = useState(0);
@@ -153,6 +162,10 @@ export default function App() {
     const sampleUrl = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/sample-b50.json`;
     const res = await fetch(sampleUrl);
     const normalized = normalizeB50Json(await res.json());
+    if (!normalized.skin?.id && !normalized.skin?.url) {
+      normalized.skin = { id: "maigen-prism" };
+      normalized.theme = { ...DEFAULT_THEME, ...(normalized.theme ?? {}), preset: "maigen-prism" };
+    }
     setData(normalized);
     setSaveStatus("已加载演示数据 (bakapiano · 16322)");
   };
@@ -319,6 +332,24 @@ export default function App() {
     }
   };
 
+  // Hydrate built-in skin static assets (maigen-prism PNG/sprites, arcade-prism overlays, etc.)
+  const activeBuiltinSkinId = customSkin
+    ? null
+    : data?.skin?.id || data?.theme?.preset || "maigen-prism";
+
+  useEffect(() => {
+    if (!activeBuiltinSkinId) return;
+    let cancelled = false;
+    loadBuiltinSkinBundle(activeBuiltinSkinId).then((bundle) => {
+      if (cancelled) return;
+      setBuiltinBundle({ id: activeBuiltinSkinId, ...bundle });
+      setSkinVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBuiltinSkinId]);
+
   if (!data) {
     return (
       <div className="studio-shell" style={{ alignItems: "center", justifyContent: "center" }}>
@@ -330,8 +361,12 @@ export default function App() {
   const theme = { ...DEFAULT_THEME, ...(data.theme ?? {}) };
   const settings = { ...DEFAULT_SETTINGS, ...data.settings };
   const activeSkinId = customSkin ? customSkin.manifest.id : data.skin?.id || theme.preset;
-  const activeSkinManifest = customSkin?.manifest ?? getBuiltinSkinManifest(activeSkinId);
-  const activeSkinAssets = customSkin?.assets ?? EMPTY_SKIN_ASSETS;
+  const activeSkinManifest =
+    customSkin?.manifest ??
+    (builtinBundle?.id === activeSkinId ? builtinBundle.manifest : getBuiltinSkinManifest(activeSkinId));
+  const activeSkinAssets =
+    customSkin?.assets ??
+    (builtinBundle?.id === activeSkinId ? builtinBundle.assets : EMPTY_SKIN_ASSETS);
 
   const activeSlidePreview = previewSlideTarget
     ? {
@@ -382,6 +417,14 @@ export default function App() {
           <button className="btn" onClick={() => setShowImport(true)}>
             <Upload size={13} />
             导入 B50
+          </button>
+          <button
+            className="btn btn-accent"
+            onClick={() => setShowSequencePreview(true)}
+            title="纯浏览器 60fps 播放完整 OP + B50 + ED 成片流程（免服务器、免 FFmpeg）"
+          >
+            <Play size={13} />
+            成片预览
           </button>
           <button className="btn btn-primary" onClick={() => setShowExport(true)}>
             {adapter.kind === "desktop" ? <Cpu size={13} /> : <Download size={13} />}
@@ -839,10 +882,16 @@ export default function App() {
                   <div className="theme-cards">
                     {(
                       [
+                        {
+                          id: "maigen-prism",
+                          name: "mai-gen PRiSM (经典 B50)",
+                          badge: "推荐",
+                          colors: ["#9ad6ff", "#ff87a3", "#fbbf24"],
+                        },
                         { id: "dark-neon", name: "暗黑霓虹 Dark Neon", colors: ["#0b1020", "#38bdf8", "#f472b6"] },
                         { id: "frost-glass", name: "冰川磨砂 Frost Glass", colors: ["#1c2e4a", "#7dd3fc", "#c4b5fd"] },
                         { id: "arcade-prism", name: "街机棱镜 Arcade PRiSM", colors: ["#1a0b2e", "#22d3ee", "#fb7185"] },
-                      ] as Array<{ id: ThemePresetId; name: string; colors: string[] }>
+                      ] as Array<{ id: ThemePresetId; name: string; badge?: string; colors: string[] }>
                     ).map((preset) => (
                       <div
                         key={preset.id}
@@ -856,7 +905,10 @@ export default function App() {
                           });
                         }}
                       >
-                        <strong>{preset.name}</strong>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <strong>{preset.name}</strong>
+                          {preset.badge && <span className="tag tag-b15">{preset.badge}</span>}
+                        </div>
                         <div className="swatch-row">
                           {preset.colors.map((c) => (
                             <span key={c} className="swatch" style={{ background: c }} />
@@ -1179,6 +1231,17 @@ export default function App() {
             setSaveStatus(`已导入 (${label})`);
           }}
           onLoadSample={loadSampleData}
+        />
+      )}
+
+      {showSequencePreview && (
+        <SequencePreviewModal
+          adapter={adapter}
+          data={data}
+          skinManifest={activeSkinManifest}
+          skinAssets={activeSkinAssets}
+          skinVersion={skinVersion}
+          onClose={() => setShowSequencePreview(false)}
         />
       )}
 

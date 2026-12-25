@@ -137,6 +137,15 @@ async function createZipReader(zipBuf: Buffer): Promise<SkinArchiveReader> {
   };
 }
 
+async function loadOptionalImage(
+  reader: SkinArchiveReader,
+  relPath: string | undefined,
+): Promise<SkinDrawableImage | null> {
+  if (!relPath) return null;
+  const buf = await reader.readBytes(relPath);
+  return decodeImageBuffer(buf, relPath);
+}
+
 async function hydrateSkinFromReader(
   reader: SkinArchiveReader,
   fallbackPreset: string,
@@ -150,46 +159,91 @@ async function hydrateSkinFromReader(
   const manifest = normalizeSkinManifest(rawManifest, fallbackPreset);
   const assets: SkinLoadedAssets = {};
 
-  // 1. Load optional images concurrently
-  const [bgImg, overlayImg, cardBgImg, commentBgImg, jacketFrameImg, stageBezelImg] = await Promise.all([
-    manifest.background.image
-      ? reader.readBytes(manifest.background.image).then((b) => decodeImageBuffer(b, manifest.background.image!))
-      : Promise.resolve(null),
-    manifest.background.overlayImage
-      ? reader
-          .readBytes(manifest.background.overlayImage)
-          .then((b) => decodeImageBuffer(b, manifest.background.overlayImage!))
-      : Promise.resolve(null),
-    manifest.slots.scoreCard?.bgImage
-      ? reader
-          .readBytes(manifest.slots.scoreCard.bgImage)
-          .then((b) => decodeImageBuffer(b, manifest.slots.scoreCard!.bgImage!))
-      : Promise.resolve(null),
-    manifest.slots.commentBox?.bgImage
-      ? reader
-          .readBytes(manifest.slots.commentBox.bgImage)
-          .then((b) => decodeImageBuffer(b, manifest.slots.commentBox!.bgImage!))
-      : Promise.resolve(null),
-    manifest.slots.jacket?.frameImage
-      ? reader
-          .readBytes(manifest.slots.jacket.frameImage)
-          .then((b) => decodeImageBuffer(b, manifest.slots.jacket!.frameImage!))
-      : Promise.resolve(null),
-    manifest.chartStage.bezelImage
-      ? reader
-          .readBytes(manifest.chartStage.bezelImage)
-          .then((b) => decodeImageBuffer(b, manifest.chartStage.bezelImage!))
-      : Promise.resolve(null),
+  // 1. Load optional frame & slot images concurrently
+  const [
+    bgImg,
+    contentFrameImg,
+    introBgImg,
+    overlayImg,
+    cardBgImg,
+    commentBgImg,
+    jacketFrameImg,
+    stageBezelImg,
+  ] = await Promise.all([
+    loadOptionalImage(reader, manifest.background.image),
+    loadOptionalImage(reader, manifest.background.contentFrameImage),
+    loadOptionalImage(reader, manifest.background.introBgImage),
+    loadOptionalImage(reader, manifest.background.overlayImage),
+    loadOptionalImage(reader, manifest.slots.scoreCard?.bgImage),
+    loadOptionalImage(reader, manifest.slots.commentBox?.bgImage),
+    loadOptionalImage(reader, manifest.slots.jacket?.frameImage),
+    loadOptionalImage(reader, manifest.chartStage.bezelImage),
   ]);
 
   if (bgImg) assets.bgImage = bgImg;
+  if (contentFrameImg) assets.contentFrameImage = contentFrameImg;
+  if (introBgImg) assets.introBgImage = introBgImg;
   if (overlayImg) assets.overlayImage = overlayImg;
   if (cardBgImg) assets.cardBgImage = cardBgImg;
   if (commentBgImg) assets.commentBgImage = commentBgImg;
   if (jacketFrameImg) assets.jacketFrameImage = jacketFrameImg;
   if (stageBezelImg) assets.stageBezelImage = stageBezelImg;
 
-  // 2. Load custom badges from badge image directory
+  // 2. Load per-difficulty card backgrounds, DX stars, achievement digits, and level digits (maigen-prism & custom skins)
+  const mc = manifest.maigenCard;
+  if (mc?.cardBgByDifficulty) {
+    const map: Record<string, SkinDrawableImage> = {};
+    await Promise.all(
+      Object.entries(mc.cardBgByDifficulty).map(async ([key, relPath]) => {
+        const img = await loadOptionalImage(reader, relPath);
+        if (img) map[key] = img;
+      }),
+    );
+    if (Object.keys(map).length > 0) assets.cardBgByDifficulty = map;
+  }
+
+  if (mc?.starImages) {
+    const stars: Record<string, SkinDrawableImage> = {};
+    await Promise.all(
+      Object.entries(mc.starImages).map(async ([key, relPath]) => {
+        const img = await loadOptionalImage(reader, relPath);
+        if (img) stars[key] = img;
+      }),
+    );
+    if (Object.keys(stars).length > 0) assets.dxStars = stars;
+  }
+
+  if (mc?.achievementNumberDir) {
+    const dir = mc.achievementNumberDir.replace(/\/+$/, "");
+    const digits: Record<string, SkinDrawableImage> = {};
+    await Promise.all(
+      ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].map(async (d) => {
+        const img = await loadOptionalImage(reader, `${dir}/${d}.png`);
+        if (img) digits[d] = img;
+      }),
+    );
+    if (Object.keys(digits).length > 0) assets.achievementDigits = digits;
+  }
+
+  if (mc?.levelNumberDir) {
+    const root = mc.levelNumberDir.replace(/\/+$/, "");
+    const lvDigits: Record<string, SkinDrawableImage> = {};
+    const tokens = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "plus"];
+    const jobs: Array<Promise<void>> = [];
+    for (let diff = 0; diff <= 4; diff++) {
+      for (const tok of tokens) {
+        jobs.push(
+          loadOptionalImage(reader, `${root}/${diff}/${tok}.png`).then((img) => {
+            if (img) lvDigits[`${diff}/${tok}`] = img;
+          }),
+        );
+      }
+    }
+    await Promise.all(jobs);
+    if (Object.keys(lvDigits).length > 0) assets.levelDigits = lvDigits;
+  }
+
+  // 3. Load custom badges from badge image directory
   const badgeDirs = new Set<string>();
   if (manifest.slots.rankBadge?.imageDir) badgeDirs.add(manifest.slots.rankBadge.imageDir);
   if (manifest.slots.statusBadges?.imageDir) badgeDirs.add(manifest.slots.statusBadges.imageDir);
@@ -216,7 +270,7 @@ async function hydrateSkinFromReader(
     assets.badges = badges;
   }
 
-  // 3. Register custom fonts if bundled in skin pack
+  // 4. Register custom fonts if bundled in skin pack
   const fontFamilies: { sans?: string; number?: string } = {};
   if (manifest.fonts?.sans) {
     const buf = await reader.readBytes(manifest.fonts.sans);
@@ -267,7 +321,7 @@ export interface LoadSkinOptions {
   assetRoot?: string;
   /** Declarative skin reference from b50.json or CLI */
   skin?: SkinSource;
-  /** Legacy theme preset fallback (dark-neon | frost-glass | arcade-prism) */
+  /** Legacy theme preset fallback (maigen-prism | dark-neon | frost-glass | arcade-prism) */
   theme?: B50ThemeConfig;
 }
 

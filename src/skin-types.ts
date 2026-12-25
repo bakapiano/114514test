@@ -1,12 +1,22 @@
 export type SkinBackgroundMode = "jacket-blur" | "image" | "gradient";
+export type SkinLayoutPreset = "classic" | "maigen";
 
 export interface SkinSource {
-  /** Built-in skin ID under skins/<id>/ (e.g. "dark-neon", "frost-glass", "arcade-prism") */
+  /** Built-in skin ID under skins/<id>/ (e.g. "maigen-prism", "dark-neon", "frost-glass", "arcade-prism") */
   id?: string;
   /** Remote .zip skin pack URL (e.g. "https://b50.bakapiano.com/api/skins/xxx.zip") */
   url?: string;
   /** Local filesystem path to a skin directory or .zip file (Node / Desktop only) */
   localPath?: string;
+}
+
+export interface SkinTextStyleConfig {
+  color?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  fontSize?: number;
+  lineHeight?: number;
+  align?: "left" | "center" | "right";
 }
 
 export interface SkinFontsConfig {
@@ -37,12 +47,20 @@ export interface SkinColorsConfig {
 
 export interface SkinBackgroundConfig {
   mode: SkinBackgroundMode;
-  /** Relative path to static background image inside skin pack (e.g. "assets/bg_default.png") */
+  /** Relative path to static background image inside skin pack (e.g. "assets/bg_prism.jpg") */
   image?: string;
   blurPx?: number;
   brightness?: number;
   saturate?: number;
-  /** Relative path to top-level decorative overlay PNG (e.g. "assets/frame_overlay.png") */
+  /** Whether to apply left-to-right vignette gradient over background (default true) */
+  vignetteEnabled?: boolean;
+  /** Relative path to 1920x1080 mid-layer UI frame PNG drawn behind comment/score text (e.g. "assets/content_base_maimai.png") */
+  contentFrameImage?: string;
+  /** Relative path to 1920x1080 OP/ED decorative overlay PNG (e.g. "assets/intro_base_maimai_prism.png") */
+  introBgImage?: string;
+  /** Optional OP/ED slide text style override (stroke, color, fontSize) */
+  introTextStyle?: SkinTextStyleConfig;
+  /** Relative path to top-level decorative overlay PNG drawn above chart & cards (e.g. "assets/frame_overlay.png") */
   overlayImage?: string;
   /** Base 3-stop background gradient */
   gradientStops?: [string, string, string];
@@ -64,6 +82,29 @@ export interface SkinChartStageConfig {
   bezelPadding?: number;
 }
 
+export interface SkinMaigenCardConfig {
+  /** Top-left X of the 1609x504 achievement card in 1920x1080 base coords (default 940) */
+  x: number;
+  /** Top-left Y of the 1609x504 achievement card in 1920x1080 base coords (default 170) */
+  y: number;
+  /** Scale multiplier for the 1609x504 card (default 0.55 -> 885x277) */
+  scale: number;
+  /** Section header text ("B15 #1") position & stroke style */
+  headerX?: number;
+  headerY?: number;
+  headerFontSize?: number;
+  headerStrokeColor?: string;
+  headerStrokeWidth?: number;
+  /** Per-difficulty AchievementBase PNGs keyed by "0".."4" (Basic..Re:Master) */
+  cardBgByDifficulty?: Record<string, string>;
+  /** Directory containing 0.png..9.png for achievement digits */
+  achievementNumberDir?: string;
+  /** Directory containing 0/..4/ subdirs with 0.png..9.png and plus.png */
+  levelNumberDir?: string;
+  /** DX star sprites keyed by "0", "1", "3", "5" */
+  starImages?: Record<string, string>;
+}
+
 export interface SkinSlotConfig {
   x?: number;
   y?: number;
@@ -75,6 +116,9 @@ export interface SkinSlotConfig {
   radius?: number;
   visible?: boolean;
   color?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  align?: "left" | "center" | "right";
   bgColor?: string;
   borderColor?: string;
   bgImage?: string;
@@ -106,12 +150,15 @@ export interface SkinManifest {
   author?: string;
   version?: string;
   description?: string;
+  /** Layout composition mode: "classic" (default) or "maigen" (mai-gen-videob50 iconic layout) */
+  layoutPreset?: SkinLayoutPreset;
   baseWidth: number;
   baseHeight: number;
   fonts?: SkinFontsConfig;
   colors: SkinColorsConfig;
   background: SkinBackgroundConfig;
   chartStage: SkinChartStageConfig;
+  maigenCard?: SkinMaigenCardConfig;
   slots: SkinSlotsConfig;
 }
 
@@ -135,6 +182,7 @@ export interface SkinCanvasContext {
   fillStyle: string | CanvasGradient | CanvasPattern;
   strokeStyle: string | CanvasGradient | CanvasPattern;
   lineWidth: number;
+  lineJoin: CanvasLineJoin;
   font: string;
   textBaseline: CanvasTextBaseline;
   textAlign: CanvasTextAlign;
@@ -162,6 +210,7 @@ export interface SkinCanvasContext {
   fillRect(x: number, y: number, w: number, h: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number, maxWidth?: number): void;
+  strokeText(text: string, x: number, y: number, maxWidth?: number): void;
   measureText(text: string): { readonly width: number };
   createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient;
   createRadialGradient(
@@ -193,19 +242,31 @@ export interface SkinCanvasContext {
 
 export interface SkinLoadedAssets {
   bgImage?: SkinDrawableImage | null;
+  /** 1920x1080 mid-layer UI frame PNG (e.g. content_base_maimai.png) */
+  contentFrameImage?: SkinDrawableImage | null;
+  /** 1920x1080 OP/ED decorative overlay frame PNG (e.g. intro_base_maimai_prism.png) */
+  introBgImage?: SkinDrawableImage | null;
   overlayImage?: SkinDrawableImage | null;
   cardBgImage?: SkinDrawableImage | null;
+  /** Per-difficulty score card background images keyed by "0".."4" */
+  cardBgByDifficulty?: Record<string, SkinDrawableImage>;
   commentBgImage?: SkinDrawableImage | null;
   jacketFrameImage?: SkinDrawableImage | null;
   stageBezelImage?: SkinDrawableImage | null;
   /**
    * Optional custom badge images keyed by uppercase token:
    * Ranks: "SSS+", "SSS", "SS+", "SS", "S+", "S", "AAA", "AA", "A"
-   * FC/AP: "AP+", "AP", "FC+", "FC"
-   * FS/FDX: "FDX+", "FDX", "FS+", "FS", "SYNC"
+   * FC/AP: "AP+"/"APP", "AP", "FC+"/"FCP", "FC"
+   * FS/FDX: "FDX+"/"FDXP", "FDX", "FS+"/"FSP", "FS", "SYNC"
    * Chart Type: "DX", "STD"
    */
   badges?: Record<string, SkinDrawableImage>;
+  /** Achievement score digit sprites keyed by "0".."9" */
+  achievementDigits?: Record<string, SkinDrawableImage>;
+  /** Level/constant digit sprites keyed by `${diffIndex}/${token}` e.g. "3/1", "3/4", "3/plus" */
+  levelDigits?: Record<string, SkinDrawableImage>;
+  /** DX star sprites keyed by "0", "1", "3", "5" */
+  dxStars?: Record<string, SkinDrawableImage>;
   /** Resolved font families registered from the skin pack */
   fontFamilies?: {
     sans?: string;

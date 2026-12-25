@@ -17,12 +17,13 @@ import type {
 } from "./skin-types";
 
 export const DEFAULT_SKIN_FONT_SANS =
-  '"Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Microsoft YaHei", "Yu Gothic UI", "Segoe UI", "DejaVu Sans", sans-serif';
+  '"Inter", "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "PingFang SC", "Yu Gothic UI", "Segoe UI", "DejaVu Sans", sans-serif';
 
 export const DEFAULT_SKIN_FONT_NUM =
-  '"Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "Noto Sans CJK JP", "Microsoft YaHei", sans-serif';
+  '"Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
 
 export const BUILTIN_SKIN_IDS: readonly ThemePresetId[] = [
+  "maigen-prism",
   "dark-neon",
   "frost-glass",
   "arcade-prism",
@@ -62,6 +63,117 @@ const DEFAULT_SLOTS: Required<SkinSlotsConfig> = {
 };
 
 export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
+  "maigen-prism": {
+    schemaVersion: 1,
+    id: "maigen-prism",
+    name: "mai-gen PRiSM (经典B50)",
+    author: "Nick-bit233 (mai-gen-videob50) / maimai Score Hub",
+    version: "1.0.0",
+    description:
+      "Classic Bilibili maimai B50 video layout adapted from Nick-bit233/mai-gen-videob50 (PRiSM preset) with cabinet mascot frame, per-difficulty score cards, sprite digits, badges, and stroked comment board.",
+    layoutPreset: "maigen",
+    baseWidth: 1920,
+    baseHeight: 1080,
+    colors: {
+      title: "#ffffff",
+      subText: "#ffffff",
+      mutedText: "#e2e8f0",
+      rating: "#fbbf24",
+      b15Accent: "#38bdf8",
+      b35Accent: "#f472b6",
+      cardBg: "rgba(15, 23, 42, 0.82)",
+      cardBorder: "rgba(255, 255, 255, 0.35)",
+      commentBg: "rgba(15, 23, 42, 0.60)",
+      stageRing: "rgba(118, 118, 118, 0.55)",
+      difficulties: { ...DEFAULT_DIFF_COLORS },
+    },
+    background: {
+      mode: "image",
+      image: "assets/bg_prism.jpg",
+      blurPx: 0,
+      brightness: 0.85,
+      saturate: 1.02,
+      vignetteEnabled: false,
+      contentFrameImage: "assets/content_base_maimai.png",
+      introBgImage: "assets/intro_base_maimai_prism.png",
+      introTextStyle: {
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 5,
+        fontSize: 44,
+        align: "center",
+      },
+      gradientStops: ["#9ad6ff", "#c6f6eb", "#ffffff"],
+    },
+    chartStage: {
+      x: 175,
+      y: 355,
+      size: 540,
+      clipCircle: true,
+      backdropColor: "rgba(8, 12, 22, 0.96)",
+      ringColor: "rgba(118, 118, 118, 0.65)",
+      ringWidth: 2,
+    },
+    maigenCard: {
+      x: 940,
+      y: 170,
+      scale: 0.55,
+      headerX: 940,
+      headerY: 100,
+      headerFontSize: 50,
+      headerStrokeColor: "#000000",
+      headerStrokeWidth: 6,
+      cardBgByDifficulty: {
+        "0": "assets/cards/0.png",
+        "1": "assets/cards/1.png",
+        "2": "assets/cards/2.png",
+        "3": "assets/cards/3.png",
+        "4": "assets/cards/4.png",
+      },
+      achievementNumberDir: "assets/numbers/achievement",
+      levelNumberDir: "assets/numbers/level",
+      starImages: {
+        "0": "assets/stars/0.png",
+        "1": "assets/stars/1.png",
+        "3": "assets/stars/3.png",
+        "5": "assets/stars/5.png",
+      },
+    },
+    slots: {
+      ...DEFAULT_SLOTS,
+      topBadges: { x: 940, y: 100, visible: true },
+      jacket: { x: 964, y: 199, size: 219, radius: 8, visible: true },
+      rankBadge: { imageDir: "assets/badges/", visible: true },
+      statusBadges: { imageDir: "assets/badges/", visible: true },
+      commentBox: {
+        x: 1037,
+        y: 608,
+        width: 710,
+        height: 355,
+        fontSize: 28,
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 4,
+        visible: true,
+      },
+      footer: {
+        x: 960,
+        y: 1044,
+        maxWidth: 880,
+        fontSize: 21,
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 4,
+        visible: true,
+      },
+      progressBar: {
+        visible: true,
+        height: 6,
+        color: "#ff87a3",
+        bgColor: "rgba(0, 0, 0, 0.25)",
+      },
+    },
+  },
   "dark-neon": {
     schemaVersion: 1,
     id: "dark-neon",
@@ -69,6 +181,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
     author: "maimai Score Hub",
     version: "1.0.0",
     description: "Classic dark midnight backdrop with vibrant cyan/magenta neon accents.",
+    layoutPreset: "classic",
     baseWidth: 1920,
     baseHeight: 1080,
     colors: {
@@ -112,6 +225,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
     author: "maimai Score Hub",
     version: "1.0.0",
     description: "Cool Arctic translucent frost panels with ice-blue and lavender highlights.",
+    layoutPreset: "classic",
     baseWidth: 1920,
     baseHeight: 1080,
     colors: {
@@ -154,6 +268,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
     author: "maimai Score Hub",
     version: "1.0.0",
     description: "PRiSM-inspired neon purple arcade cabinet bezel & prism frame overlay.",
+    layoutPreset: "classic",
     baseWidth: 1920,
     baseHeight: 1080,
     colors: {
@@ -210,24 +325,33 @@ export function normalizeSkinManifest(
   raw: Partial<SkinManifest> | null | undefined,
   fallbackPreset: string = "dark-neon",
 ): SkinManifest {
-  const base = getBuiltinSkinManifest(fallbackPreset);
+  const inferredFallback =
+    raw?.layoutPreset === "maigen" && !(fallbackPreset in BUILTIN_SKIN_MANIFESTS)
+      ? "maigen-prism"
+      : fallbackPreset;
+  const base = getBuiltinSkinManifest(inferredFallback);
   if (!raw || typeof raw !== "object") return base;
 
+  const baseSlots = base.slots ?? DEFAULT_SLOTS;
   const mergedSlots: SkinSlotsConfig = {
-    topBadges: { ...DEFAULT_SLOTS.topBadges, ...(raw.slots?.topBadges ?? {}) },
-    jacket: { ...DEFAULT_SLOTS.jacket, ...(raw.slots?.jacket ?? {}) },
-    meta: { ...DEFAULT_SLOTS.meta, ...(raw.slots?.meta ?? {}) },
-    title: { ...DEFAULT_SLOTS.title, ...(raw.slots?.title ?? {}) },
-    artist: { ...DEFAULT_SLOTS.artist, ...(raw.slots?.artist ?? {}) },
-    scoreCard: { ...DEFAULT_SLOTS.scoreCard, ...(raw.slots?.scoreCard ?? {}) },
-    achievement: { ...DEFAULT_SLOTS.achievement, ...(raw.slots?.achievement ?? {}) },
-    rankBadge: { ...DEFAULT_SLOTS.rankBadge, ...(raw.slots?.rankBadge ?? {}) },
-    rating: { ...DEFAULT_SLOTS.rating, ...(raw.slots?.rating ?? {}) },
-    dxScore: { ...DEFAULT_SLOTS.dxScore, ...(raw.slots?.dxScore ?? {}) },
-    statusBadges: { ...DEFAULT_SLOTS.statusBadges, ...(raw.slots?.statusBadges ?? {}) },
-    commentBox: { ...DEFAULT_SLOTS.commentBox, ...(raw.slots?.commentBox ?? {}) },
-    footer: { ...DEFAULT_SLOTS.footer, ...(raw.slots?.footer ?? {}) },
-    progressBar: { ...DEFAULT_SLOTS.progressBar, ...(raw.slots?.progressBar ?? {}) },
+    topBadges: { ...DEFAULT_SLOTS.topBadges, ...(baseSlots.topBadges ?? {}), ...(raw.slots?.topBadges ?? {}) },
+    jacket: { ...DEFAULT_SLOTS.jacket, ...(baseSlots.jacket ?? {}), ...(raw.slots?.jacket ?? {}) },
+    meta: { ...DEFAULT_SLOTS.meta, ...(baseSlots.meta ?? {}), ...(raw.slots?.meta ?? {}) },
+    title: { ...DEFAULT_SLOTS.title, ...(baseSlots.title ?? {}), ...(raw.slots?.title ?? {}) },
+    artist: { ...DEFAULT_SLOTS.artist, ...(baseSlots.artist ?? {}), ...(raw.slots?.artist ?? {}) },
+    scoreCard: { ...DEFAULT_SLOTS.scoreCard, ...(baseSlots.scoreCard ?? {}), ...(raw.slots?.scoreCard ?? {}) },
+    achievement: { ...DEFAULT_SLOTS.achievement, ...(baseSlots.achievement ?? {}), ...(raw.slots?.achievement ?? {}) },
+    rankBadge: { ...DEFAULT_SLOTS.rankBadge, ...(baseSlots.rankBadge ?? {}), ...(raw.slots?.rankBadge ?? {}) },
+    rating: { ...DEFAULT_SLOTS.rating, ...(baseSlots.rating ?? {}), ...(raw.slots?.rating ?? {}) },
+    dxScore: { ...DEFAULT_SLOTS.dxScore, ...(baseSlots.dxScore ?? {}), ...(raw.slots?.dxScore ?? {}) },
+    statusBadges: {
+      ...DEFAULT_SLOTS.statusBadges,
+      ...(baseSlots.statusBadges ?? {}),
+      ...(raw.slots?.statusBadges ?? {}),
+    },
+    commentBox: { ...DEFAULT_SLOTS.commentBox, ...(baseSlots.commentBox ?? {}), ...(raw.slots?.commentBox ?? {}) },
+    footer: { ...DEFAULT_SLOTS.footer, ...(baseSlots.footer ?? {}), ...(raw.slots?.footer ?? {}) },
+    progressBar: { ...DEFAULT_SLOTS.progressBar, ...(baseSlots.progressBar ?? {}), ...(raw.slots?.progressBar ?? {}) },
   };
 
   return {
@@ -237,6 +361,7 @@ export function normalizeSkinManifest(
     author: raw.author ?? base.author,
     version: raw.version ?? base.version,
     description: raw.description ?? base.description,
+    layoutPreset: raw.layoutPreset ?? base.layoutPreset ?? "classic",
     baseWidth: typeof raw.baseWidth === "number" && raw.baseWidth > 0 ? raw.baseWidth : 1920,
     baseHeight: typeof raw.baseHeight === "number" && raw.baseHeight > 0 ? raw.baseHeight : 1080,
     fonts: raw.fonts ? { ...raw.fonts } : undefined,
@@ -253,11 +378,31 @@ export function normalizeSkinManifest(
       ...base.background,
       ...(raw.background ?? {}),
       mode: raw.background?.mode ?? base.background.mode,
+      introTextStyle: raw.background?.introTextStyle
+        ? { ...(base.background.introTextStyle ?? {}), ...raw.background.introTextStyle }
+        : base.background.introTextStyle,
     },
     chartStage: {
       ...base.chartStage,
       ...(raw.chartStage ?? {}),
     },
+    maigenCard:
+      raw.maigenCard || base.maigenCard
+        ? {
+            x: raw.maigenCard?.x ?? base.maigenCard?.x ?? 940,
+            y: raw.maigenCard?.y ?? base.maigenCard?.y ?? 170,
+            scale: raw.maigenCard?.scale ?? base.maigenCard?.scale ?? 0.55,
+            headerX: raw.maigenCard?.headerX ?? base.maigenCard?.headerX,
+            headerY: raw.maigenCard?.headerY ?? base.maigenCard?.headerY,
+            headerFontSize: raw.maigenCard?.headerFontSize ?? base.maigenCard?.headerFontSize,
+            headerStrokeColor: raw.maigenCard?.headerStrokeColor ?? base.maigenCard?.headerStrokeColor,
+            headerStrokeWidth: raw.maigenCard?.headerStrokeWidth ?? base.maigenCard?.headerStrokeWidth,
+            cardBgByDifficulty: raw.maigenCard?.cardBgByDifficulty ?? base.maigenCard?.cardBgByDifficulty,
+            achievementNumberDir: raw.maigenCard?.achievementNumberDir ?? base.maigenCard?.achievementNumberDir,
+            levelNumberDir: raw.maigenCard?.levelNumberDir ?? base.maigenCard?.levelNumberDir,
+            starImages: raw.maigenCard?.starImages ?? base.maigenCard?.starImages,
+          }
+        : undefined,
     slots: mergedSlots,
   };
 }
@@ -328,6 +473,13 @@ function getDxStars(dxScore: number | null, dxScoreMax: number | null): number {
   return 0;
 }
 
+function getDxStarAssetTier(stars: number): string {
+  if (stars >= 5) return "5";
+  if (stars >= 3) return "3";
+  if (stars >= 1) return "1";
+  return "0";
+}
+
 function formatFcBadge(fc: string | null): { text: string; bg: string } | null {
   switch (fc) {
     case "app":
@@ -395,23 +547,43 @@ function roundRectPath(
   ctx.closePath();
 }
 
+function drawStyledText(
+  ctx: SkinCanvasContext,
+  text: string,
+  x: number,
+  y: number,
+  strokeColor?: string,
+  strokeWidth?: number,
+): void {
+  if (!text) return;
+  if (strokeColor && strokeWidth && strokeWidth > 0) {
+    ctx.lineJoin = "round";
+    ctx.lineWidth = strokeWidth;
+    ctx.strokeStyle = strokeColor;
+    ctx.strokeText(text, x, y);
+  }
+  ctx.fillText(text, x, y);
+}
+
 function drawTruncatedText(
   ctx: SkinCanvasContext,
   text: string,
   x: number,
   y: number,
   maxWidth: number,
+  strokeColor?: string,
+  strokeWidth?: number,
 ): void {
   if (!text) return;
   if (ctx.measureText(text).width <= maxWidth) {
-    ctx.fillText(text, x, y);
+    drawStyledText(ctx, text, x, y, strokeColor, strokeWidth);
     return;
   }
   let s = text;
   while (s.length > 1 && ctx.measureText(s + "…").width > maxWidth) {
     s = s.slice(0, -1);
   }
-  ctx.fillText(s + "…", x, y);
+  drawStyledText(ctx, s + "…", x, y, strokeColor, strokeWidth);
 }
 
 function wrapTextLines(
@@ -527,6 +699,384 @@ export function getSkinStageMetrics(
   };
 }
 
+/**
+ * Renders the authentic `Nick-bit233/mai-gen-videob50` content frame, AchievementBase sprite card,
+ * stroked B15/B35 header, stroked "心得&感受" comment box, and footer in 1920x1080 base coords.
+ */
+function renderMaigenBackdropContent(
+  ctx: SkinCanvasContext,
+  params: RenderClipBackdropParams,
+  metrics: SkinStageMetrics,
+  fonts: { sans: string; num: string },
+  t: B50ThemeConfig,
+): void {
+  const { entry, user, orderIndex, totalCount, coverImg, manifest, assets } = params;
+  const baseW = metrics.baseWidth;
+  const baseH = metrics.baseHeight;
+  const diffIdx = Math.max(0, Math.min(4, entry.chartIndex ?? 3));
+  const diff = resolveDiffMeta(diffIdx, manifest);
+  const rankInfo = getRankInfo(entry.achievement);
+  const mc = manifest.maigenCard ?? { x: 940, y: 170, scale: 0.55 };
+
+  // 1. Draw 1920x1080 cabinet mascot + "心得&感受" board frame (`content_base_maimai.png`)
+  if (isDrawableReady(assets?.contentFrameImage)) {
+    ctx.save();
+    ctx.drawImage(assets.contentFrameImage, 0, 0, baseW, baseH);
+    ctx.restore();
+  }
+
+  // 2. Top-right section header ("B15 #1" / "B35 #35" + sequence counter)
+  const headerX = mc.headerX ?? 940;
+  const headerY = mc.headerY ?? 100;
+  const headerFs = mc.headerFontSize ?? 50;
+  const headerStroke = mc.headerStrokeColor ?? "#000000";
+  const headerStrokeW = mc.headerStrokeWidth ?? 6;
+  const sectionTag = entry.section === "b15" ? "B15" : "B35";
+
+  ctx.save();
+  ctx.textBaseline = "top";
+  ctx.textAlign = "left";
+  ctx.font = `900 ${headerFs}px ${fonts.num}`;
+  ctx.fillStyle = "#ffffff";
+  drawStyledText(ctx, `${sectionTag} #${entry.rank}`, headerX, headerY, headerStroke, headerStrokeW);
+
+  // Subtle right-aligned sequence indicator on the same top line
+  const seqLabel = `${orderIndex} / ${totalCount}`;
+  ctx.font = `800 28px ${fonts.num}`;
+  ctx.textAlign = "right";
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  drawStyledText(ctx, seqLabel, Math.min(baseW - 60, mc.x + Math.round(1609 * mc.scale)), headerY + 18, headerStroke, 4);
+  ctx.restore();
+
+  // 3. Authentic 1609x504 AchievementBase Score Card scaled by `mc.scale` (0.55 -> 885x277)
+  const cardBgImg =
+    (assets?.cardBgByDifficulty?.[String(diffIdx)] &&
+    isDrawableReady(assets.cardBgByDifficulty[String(diffIdx)])
+      ? assets.cardBgByDifficulty[String(diffIdx)]
+      : null) ??
+    (isDrawableReady(assets?.cardBgImage) ? assets.cardBgImage : null);
+
+  ctx.save();
+  ctx.translate(mc.x, mc.y);
+  ctx.scale(mc.scale, mc.scale);
+
+  // 3a. Card background (per-difficulty AchievementBase/{0..4}.png or crisp vector fallback)
+  if (cardBgImg) {
+    ctx.drawImage(cardBgImg, 0, 0, 1609, 504);
+  } else {
+    roundRectPath(ctx, 0, 0, 1609, 504, 28);
+    ctx.fillStyle = diff.bg;
+    ctx.fill();
+    roundRectPath(ctx, 510, 126, 1050, 74, 18);
+    ctx.fillStyle = "#0b3569";
+    ctx.fill();
+    roundRectPath(ctx, 670, 224, 770, 150, 26);
+    ctx.fillStyle = "#0b3569";
+    ctx.fill();
+  }
+
+  // 3b. Song jacket inside the left square slot (exact coords: x=44, y=53, size=399x399)
+  ctx.save();
+  roundRectPath(ctx, 44, 53, 399, 399, 8);
+  ctx.fillStyle = "#1e293b";
+  ctx.fill();
+  if (isDrawableReady(coverImg)) {
+    ctx.clip();
+    ctx.drawImage(coverImg, 44, 53, 399, 399);
+  }
+  ctx.restore();
+
+  // 3c. Chart Type icon (`DX` / `STD`) at (1200, 75, 180x50)
+  const chartTypeCode = entry.type === "dx" ? "DX" : "STD";
+  const typeImg = lookupBadgeImage(assets, chartTypeCode);
+  if (typeImg) {
+    ctx.drawImage(typeImg, 1200, 75, 180, 50);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 1220, 76, 140, 46, 12);
+    ctx.fillStyle = entry.type === "dx" ? "#fb923c" : "#3b82f6";
+    ctx.fill();
+    ctx.font = `900 28px ${fonts.num}`;
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(chartTypeCode, 1290, 99);
+    ctx.restore();
+  }
+
+  // 3d. Difficulty constant (`DsLoader`, exact ImageUtils.py coords: (1405, -55) scaled 1.5x)
+  const dsStr = Number.isFinite(entry.detailLevel) ? entry.detailLevel.toFixed(1) : "0.0";
+  const [dsInt, dsDec = "0"] = dsStr.split(".");
+  const lvDigits = assets?.levelDigits;
+  const hasLevelSprites =
+    lvDigits &&
+    isDrawableReady(lvDigits[`${diffIdx}/${dsDec}`]) &&
+    (dsInt.length === 1
+      ? isDrawableReady(lvDigits[`${diffIdx}/${dsInt}`])
+      : isDrawableReady(lvDigits[`${diffIdx}/${dsInt[0]}`]) &&
+        isDrawableReady(lvDigits[`${diffIdx}/${dsInt[1]}`]));
+
+  ctx.save();
+  ctx.translate(1405, -55);
+  ctx.scale(1.5, 1.5);
+  if (hasLevelSprites && lvDigits) {
+    if (dsInt.length === 1) {
+      const img = lvDigits[`${diffIdx}/${dsInt}`];
+      const { w, h } = getImageSize(img);
+      ctx.drawImage(img, 48, 60, w, h);
+    } else {
+      const img1 = lvDigits[`${diffIdx}/${dsInt[0]}`];
+      const img2 = lvDigits[`${diffIdx}/${dsInt[1]}`];
+      const s1 = getImageSize(img1);
+      const s2 = getImageSize(img2);
+      ctx.drawImage(img1, 18, 60, s1.w, s1.h);
+      ctx.drawImage(img2, 48, 60, s2.w, s2.h);
+    }
+    const decImg = lvDigits[`${diffIdx}/${dsDec}`];
+    ctx.drawImage(decImg, 100, 79, 32, 40);
+    if (Number(dsDec) >= 6 && isDrawableReady(lvDigits[`${diffIdx}/plus`])) {
+      const plusImg = lvDigits[`${diffIdx}/plus`];
+      const sp = getImageSize(plusImg);
+      ctx.drawImage(plusImg, 75, 50, sp.w, sp.h);
+    }
+  } else {
+    ctx.font = `900 44px ${fonts.num}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    drawStyledText(ctx, dsStr, 78, 92, "#000000", 5);
+  }
+  ctx.restore();
+
+  // 3e. Song title centered at (1042, 165) inside dark-blue title bar (auto-shrink to fit)
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffffff";
+  let titleFs = 38;
+  const maxTitleW = 980;
+  ctx.font = `800 ${titleFs}px ${fonts.sans}`;
+  while (titleFs > 22 && ctx.measureText(entry.title).width > maxTitleW) {
+    titleFs -= 2;
+    ctx.font = `800 ${titleFs}px ${fonts.sans}`;
+  }
+  drawTruncatedText(ctx, entry.title, 1042, 165, maxTitleW);
+  ctx.restore();
+
+  // 3f. Achievement score (`AchievementLoader`, exact ImageUtils.py coords: (770, 245))
+  const achStr = (entry.achievement / 10000).toFixed(4);
+  const [achInt, achDec = "0000"] = achStr.split(".");
+  const achDigits = assets?.achievementDigits;
+  const hasAchSprites =
+    achDigits &&
+    Array.from(achInt + achDec).every((ch) => isDrawableReady(achDigits[ch]));
+
+  ctx.save();
+  ctx.translate(770, 245);
+  if (hasAchSprites && achDigits) {
+    Array.from(achInt).forEach((ch, idx) => {
+      const img = achDigits[ch];
+      const { w, h } = getImageSize(img);
+      ctx.drawImage(img, idx * 78 + (3 - achInt.length) * 78, 0, w, h);
+    });
+    const decScale = 0.75;
+    const decW = Math.floor(86 * decScale);
+    const decH = Math.floor(118 * decScale);
+    const decStep = Math.floor(86 * decScale - 5);
+    const decY = Math.floor(118 * (1 - decScale) - 3);
+    Array.from(achDec).forEach((ch, idx) => {
+      const img = achDigits[ch];
+      ctx.drawImage(img, 270 + idx * decStep, decY, decW, decH);
+    });
+  } else {
+    ctx.font = `900 84px ${fonts.num}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#fde047";
+    drawStyledText(ctx, `${achInt}.${achDec}%`, 20, 14, "#7c2d12", 8);
+  }
+  ctx.restore();
+
+  // 3g. Single Rating centered at (670, 458) inside bottom-left pill
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `800 34px ${fonts.num}`;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(String(entry.rating), 670, 458);
+  ctx.restore();
+
+  // 3h. DX Star icon at (820, 439, 45x45) + star count at (880, 458)
+  const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
+  const starTier = getDxStarAssetTier(stars);
+  const starImg = assets?.dxStars?.[starTier];
+  if (isDrawableReady(starImg)) {
+    ctx.drawImage(starImg, 820, 439, 45, 45);
+  } else {
+    ctx.save();
+    ctx.font = `800 32px ${fonts.sans}`;
+    ctx.fillStyle = stars >= 5 ? "#fbbf24" : stars >= 3 ? "#fb923c" : stars >= 1 ? "#4ade80" : "#64748b";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("★", 842, 460);
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `800 34px ${fonts.num}`;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(String(stars), 886, 458);
+  ctx.restore();
+
+  // 3i. FC / AP Combo Status at (960, 425, 70x70)
+  const fcBadge = formatFcBadge(entry.fc);
+  if (fcBadge) {
+    const fcImg = lookupBadgeImage(assets, fcBadge.text);
+    if (fcImg) {
+      ctx.drawImage(fcImg, 960, 425, 70, 70);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(995, 460, 32, 0, Math.PI * 2);
+      ctx.fillStyle = fcBadge.bg;
+      ctx.fill();
+      ctx.font = `900 22px ${fonts.num}`;
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fcBadge.text, 995, 461);
+      ctx.restore();
+    }
+  }
+
+  // 3j. FS / FDX Sync Status at (1040, 425, 70x70)
+  const fsBadge = formatFsBadge(entry.fs);
+  if (fsBadge) {
+    const fsImg = lookupBadgeImage(assets, fsBadge.text);
+    if (fsImg) {
+      ctx.drawImage(fsImg, 1040, 425, 70, 70);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(1075, 460, 32, 0, Math.PI * 2);
+      ctx.fillStyle = fsBadge.bg;
+      ctx.fill();
+      ctx.font = `900 18px ${fonts.num}`;
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fsBadge.text, 1075, 461);
+      ctx.restore();
+    }
+  }
+
+  // 3k. Rank & optional DX Score badge in bottom-right area of the card (1145..1580)
+  ctx.save();
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.font = `900 42px ${fonts.num}`;
+  ctx.fillStyle = rankInfo.color;
+  drawStyledText(ctx, rankInfo.label, 1148, 458, "#000000", 6);
+  if (t.showDxScore !== false && entry.dxScore != null) {
+    const dxLabel =
+      entry.dxScoreMax != null ? `DX ${entry.dxScore}/${entry.dxScoreMax}` : `DX ${entry.dxScore}`;
+    ctx.font = `800 26px ${fonts.num}`;
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#ffffff";
+    drawStyledText(ctx, dxLabel, 1582, 460, "#000000", 5);
+  }
+  ctx.restore();
+
+  ctx.restore(); // end AchievementBase local space
+
+  // 4. Player Comment inside "心得&感受" board (exact VideoUtils.py coords: x=1037, y=583)
+  const commentSlot = manifest.slots.commentBox ?? {};
+  if (commentSlot.visible !== false) {
+    const cX = commentSlot.x ?? 1037;
+    const cY = commentSlot.y ?? 608;
+    const cW = commentSlot.width ?? 710;
+    const cH = commentSlot.height ?? 355;
+    const defaultFs = commentSlot.fontSize ?? 28;
+    const commentFs =
+      t.commentFontSize && t.commentFontSize !== DEFAULT_THEME.commentFontSize
+        ? Math.max(18, Math.min(36, t.commentFontSize))
+        : defaultFs;
+    const strokeCol = commentSlot.strokeColor ?? "#000000";
+    const strokeW = commentSlot.strokeWidth ?? 4;
+    const hasComment = Boolean(entry.comment && entry.comment.trim());
+
+    ctx.save();
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.fillStyle = commentSlot.color || "#ffffff";
+
+    if (hasComment && entry.comment) {
+      ctx.font = `700 ${commentFs}px ${fonts.sans}`;
+      const lineH = Math.round(commentFs + 11);
+      const maxLines = Math.max(1, Math.floor((cH - 46) / lineH));
+      const lines = wrapTextLines(ctx, entry.comment.trim(), cW, maxLines);
+      lines.forEach((line, i) => {
+        drawStyledText(ctx, line, cX, cY + i * lineH, strokeCol, strokeW);
+      });
+
+      // Compact song metadata along the bottom edge of the board
+      const metaParts = [entry.artist, entry.version, `BPM ${entry.bpm}`];
+      if (t.showCharter !== false && entry.charter) metaParts.push(`谱师: ${entry.charter}`);
+      ctx.font = `700 20px ${fonts.sans}`;
+      ctx.fillStyle = "rgba(226, 232, 240, 0.95)";
+      drawTruncatedText(ctx, metaParts.filter(Boolean).join("  ·  "), cX, cY + cH - 26, cW, strokeCol, 3.5);
+    } else {
+      // Clean default info block inside "心得&感受" when user left comment blank
+      ctx.font = `700 ${commentFs}px ${fonts.sans}`;
+      const infoLines = [
+        `曲师：${entry.artist || "—"}`,
+        `版本：${entry.version || "—"}   ·   BPM ${entry.bpm}`,
+      ];
+      if (t.showCharter !== false) {
+        infoLines.push(`谱师：${entry.charter || "—"}`);
+      }
+      if (t.showDxScore !== false && entry.dxScore != null) {
+        const dxText =
+          entry.dxScoreMax != null ? `${entry.dxScore} / ${entry.dxScoreMax}` : String(entry.dxScore);
+        infoLines.push(`DX 分数：${dxText}  (${"★".repeat(stars)}${"☆".repeat(5 - stars)})`);
+      }
+      infoLines.push(`曲目 ID：#${entry.musicId}`);
+      const lineH = Math.round(commentFs + 18);
+      infoLines.forEach((line, i) => {
+        drawTruncatedText(ctx, line, cX, cY + 10 + i * lineH, cW, strokeCol, strokeW);
+      });
+    }
+    ctx.restore();
+  }
+
+  // 5. Stroked footer watermark
+  const footerSlot = manifest.slots.footer ?? {};
+  if (footerSlot.visible !== false) {
+    const fX = footerSlot.x ?? 960;
+    const fY = footerSlot.y ?? 1044;
+    const fW = footerSlot.maxWidth ?? 880;
+    const fSize = footerSlot.fontSize ?? 21;
+    const fStroke = footerSlot.strokeColor ?? "#000000";
+    const fStrokeW = footerSlot.strokeWidth ?? 4;
+    ctx.save();
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = `800 ${fSize}px ${fonts.sans}`;
+    ctx.fillStyle = footerSlot.color || "#ffffff";
+    drawTruncatedText(
+      ctx,
+      `${user.displayName}   ·   DX Rating ${user.rating}   (B35 ${user.b35Sum} + B15 ${user.b15Sum})`,
+      fX,
+      fY,
+      fW,
+      fStroke,
+      fStrokeW,
+    );
+    ctx.restore();
+  }
+}
+
 export interface RenderClipBackdropParams {
   entry: B50Entry;
   user: B50User;
@@ -541,7 +1091,7 @@ export interface RenderClipBackdropParams {
 }
 
 /**
- * Renders the static 1920x1080-scaled backdrop + left score panel + comment box + footer.
+ * Renders the static 1920x1080-scaled backdrop + score panel + comment box + footer.
  * Safe to call identically from browser CanvasRenderingContext2D and Node @napi-rs/canvas SKRSContext2D.
  */
 export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBackdropParams): SkinStageMetrics {
@@ -553,11 +1103,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   const fonts = resolveFonts(manifest, assets);
   const slots = manifest.slots;
   const colors = manifest.colors;
-
-  const cardBg = slots.scoreCard?.bgColor || colors.cardBg || "rgba(15, 23, 42, 0.78)";
-  const cardBorder = slots.scoreCard?.borderColor || colors.cardBorder || "rgba(255, 255, 255, 0.14)";
-  const commentBg = slots.commentBox?.bgColor || colors.commentBg || "rgba(15, 23, 42, 0.66)";
-  const commentBorder = slots.commentBox?.borderColor || cardBorder;
 
   ctx.save();
   ctx.scale(metrics.scaleX, metrics.scaleY);
@@ -579,7 +1124,11 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   if (bgMode === "image" && isDrawableReady(assets?.bgImage)) {
     ctx.save();
     if (blurPx > 0 || brightness !== 1 || saturate !== 1) {
-      ctx.filter = `blur(${Math.max(0, Math.round(blurPx))}px) brightness(${brightness}) saturate(${saturate})`;
+      const parts: string[] = [];
+      if (blurPx > 0) parts.push(`blur(${Math.round(blurPx)}px)`);
+      if (brightness !== 1) parts.push(`brightness(${brightness})`);
+      if (saturate !== 1) parts.push(`saturate(${saturate})`);
+      ctx.filter = parts.join(" ");
     }
     drawCoverImage(ctx, assets.bgImage, baseW, baseH, blurPx > 0 ? 1.06 : 1.0);
     ctx.restore();
@@ -597,20 +1146,22 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     }
   }
 
-  // Vignette gradient
-  const vigStops = manifest.background.vignetteStops ?? [
-    "rgba(7, 10, 19, 0.85)",
-    "rgba(7, 10, 19, 0.72)",
-    "rgba(7, 10, 19, 0.56)",
-  ];
-  const vignette = ctx.createLinearGradient(0, 0, baseW, 0);
-  vignette.addColorStop(0, vigStops[0]);
-  vignette.addColorStop(0.48, vigStops[1]);
-  vignette.addColorStop(1, vigStops[2]);
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, baseW, baseH);
+  // Vignette gradient (can be disabled for bright pastel skins like maigen-prism)
+  if (manifest.background.vignetteEnabled !== false) {
+    const vigStops = manifest.background.vignetteStops ?? [
+      "rgba(7, 10, 19, 0.85)",
+      "rgba(7, 10, 19, 0.72)",
+      "rgba(7, 10, 19, 0.56)",
+    ];
+    const vignette = ctx.createLinearGradient(0, 0, baseW, 0);
+    vignette.addColorStop(0, vigStops[0]);
+    vignette.addColorStop(0.48, vigStops[1]);
+    vignette.addColorStop(1, vigStops[2]);
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, baseW, baseH);
+  }
 
-  // 2. Circular dark stage backdrop behind right-side chart
+  // 2. Circular dark stage backdrop behind the maimai chart area
   const stage = manifest.chartStage;
   const stageCx = stage.x + stage.size / 2;
   const stageCy = stage.y + stage.size / 2;
@@ -625,6 +1176,25 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   ctx.fillStyle = stage.backdropColor || "rgba(6, 9, 16, 0.82)";
   ctx.fill();
   ctx.restore();
+
+  // Branch to iconic mai-gen-videob50 layout when `layoutPreset === "maigen"`
+  if (manifest.layoutPreset === "maigen") {
+    renderMaigenBackdropContent(ctx, params, metrics, fonts, t);
+    ctx.restore();
+    return metrics;
+  }
+
+  // Optional mid-layer content frame for classic skins too
+  if (isDrawableReady(assets?.contentFrameImage)) {
+    ctx.save();
+    ctx.drawImage(assets.contentFrameImage, 0, 0, baseW, baseH);
+    ctx.restore();
+  }
+
+  const cardBg = slots.scoreCard?.bgColor || colors.cardBg || "rgba(15, 23, 42, 0.78)";
+  const cardBorder = slots.scoreCard?.borderColor || colors.cardBorder || "rgba(255, 255, 255, 0.14)";
+  const commentBg = slots.commentBox?.bgColor || colors.commentBg || "rgba(15, 23, 42, 0.66)";
+  const commentBorder = slots.commentBox?.borderColor || cardBorder;
 
   const diff = resolveDiffMeta(entry.chartIndex, manifest);
   const rankInfo = getRankInfo(entry.achievement);
@@ -763,7 +1333,15 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.textBaseline = "top";
     ctx.font = `700 ${titleSlot.fontSize ?? 40}px ${fonts.sans}`;
     ctx.fillStyle = titleSlot.color || colors.title;
-    drawTruncatedText(ctx, entry.title, titleSlot.x ?? 64, titleSlot.y ?? 392, titleSlot.maxWidth ?? 780);
+    drawTruncatedText(
+      ctx,
+      entry.title,
+      titleSlot.x ?? 64,
+      titleSlot.y ?? 392,
+      titleSlot.maxWidth ?? 780,
+      titleSlot.strokeColor,
+      titleSlot.strokeWidth,
+    );
     ctx.restore();
   }
 
@@ -773,11 +1351,19 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.textBaseline = "top";
     ctx.font = `500 ${artistSlot.fontSize ?? 22}px ${fonts.sans}`;
     ctx.fillStyle = artistSlot.color || colors.subText;
-    drawTruncatedText(ctx, entry.artist, artistSlot.x ?? 64, artistSlot.y ?? 444, artistSlot.maxWidth ?? 780);
+    drawTruncatedText(
+      ctx,
+      entry.artist,
+      artistSlot.x ?? 64,
+      artistSlot.y ?? 444,
+      artistSlot.maxWidth ?? 780,
+      artistSlot.strokeColor,
+      artistSlot.strokeWidth,
+    );
     ctx.restore();
   }
 
-  // 7. Score Card
+  // 7. Score Card (supports per-difficulty cardBgByDifficulty or cardBgImage or vector glass)
   const cardSlot = { ...DEFAULT_SLOTS.scoreCard, ...(slots.scoreCard ?? {}) };
   const cardX = cardSlot.x ?? 64;
   const cardY = cardSlot.y ?? 496;
@@ -786,12 +1372,19 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   const cardRadius = cardSlot.radius ?? 24;
 
   if (cardSlot.visible !== false) {
+    const resolvedCardImg =
+      (assets?.cardBgByDifficulty?.[String(entry.chartIndex)] &&
+      isDrawableReady(assets.cardBgByDifficulty[String(entry.chartIndex)])
+        ? assets.cardBgByDifficulty[String(entry.chartIndex)]
+        : null) ??
+      (isDrawableReady(assets?.cardBgImage) ? assets.cardBgImage : null);
+
     ctx.save();
     roundRectPath(ctx, cardX, cardY, cardW, cardH, cardRadius);
-    if (isDrawableReady(assets?.cardBgImage)) {
+    if (resolvedCardImg) {
       ctx.save();
       ctx.clip();
-      ctx.drawImage(assets.cardBgImage, cardX, cardY, cardW, cardH);
+      ctx.drawImage(resolvedCardImg, cardX, cardY, cardW, cardH);
       ctx.restore();
     } else {
       ctx.fillStyle = cardBg;
@@ -813,7 +1406,14 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       const scoreText = entry.score || `${(entry.achievement / 10000).toFixed(4)}%`;
       ctx.font = `800 ${achSlot.fontSize ?? 58}px ${fonts.num}`;
       ctx.fillStyle = achSlot.color || colors.title;
-      ctx.fillText(scoreText, achSlot.x ?? cardX + 32, achSlot.y ?? cardY + 24);
+      drawStyledText(
+        ctx,
+        scoreText,
+        achSlot.x ?? cardX + 32,
+        achSlot.y ?? cardY + 24,
+        achSlot.strokeColor,
+        achSlot.strokeWidth,
+      );
     }
 
     // Rank badge (custom image with vector fallback)
@@ -831,7 +1431,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
         ctx.font = `900 ${rankSlot.fontSize ?? 50}px ${fonts.num}`;
         ctx.fillStyle = rankInfo.color;
         const rw = ctx.measureText(rankInfo.label).width;
-        ctx.fillText(rankInfo.label, rbX + rbW - rw, rbY + 4);
+        drawStyledText(ctx, rankInfo.label, rbX + rbW - rw, rbY + 4, rankSlot.strokeColor, rankSlot.strokeWidth);
       }
     }
 
@@ -851,7 +1451,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       ctx.fillText("SINGLE RATING", rx, ry);
       ctx.font = `800 ${ratingSlot.fontSize ?? 44}px ${fonts.num}`;
       ctx.fillStyle = ratingSlot.color || colors.rating || "#fbbf24";
-      ctx.fillText(String(entry.rating), rx, ry + 22);
+      drawStyledText(ctx, String(entry.rating), rx, ry + 22, ratingSlot.strokeColor, ratingSlot.strokeWidth);
     }
 
     // DX Score + Stars
@@ -962,7 +1562,14 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     const maxLines = Math.max(1, Math.floor((cH - 30) / lineH));
     const lines = wrapTextLines(ctx, entry.comment.trim(), cW - 58, maxLines);
     lines.forEach((line, i) => {
-      ctx.fillText(line, cX + 34, cY + 18 + i * lineH);
+      drawStyledText(
+        ctx,
+        line,
+        cX + 34,
+        cY + 18 + i * lineH,
+        commentSlot.strokeColor,
+        commentSlot.strokeWidth,
+      );
     });
     ctx.restore();
   }
@@ -989,11 +1596,13 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       fX,
       fY,
       Math.max(120, fW - seqW - 24),
+      footerSlot.strokeColor,
+      footerSlot.strokeWidth,
     );
 
     ctx.font = `700 ${fSize}px ${fonts.num}`;
     ctx.fillStyle = colors.mutedText;
-    ctx.fillText(seqLabel, fX + fW - seqW, fY);
+    drawStyledText(ctx, seqLabel, fX + fW - seqW, fY, footerSlot.strokeColor, footerSlot.strokeWidth);
     ctx.restore();
   }
 
@@ -1114,8 +1723,10 @@ export interface RenderSlideFrameParams {
 }
 
 /**
- * Renders an OP or ED slide card (over optional 50-jacket mosaic or skin bgImage).
- * Works identically in browser and Node.
+ * Renders an OP or ED slide card.
+ * When `assets.introBgImage` or `layoutPreset === "maigen"` is active, renders the authentic
+ * mai-gen-videob50 OP/ED style (pastel background + intro_base_maimai_prism.png + stroked text).
+ * Otherwise renders the classic 50-jacket mosaic + glass card.
  */
 export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFrameParams): void {
   const { data, width, height, manifest, assets, covers, slide, kind = "op" } = params;
@@ -1127,8 +1738,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   const colors = manifest.colors;
 
   const bgStops = manifest.background.gradientStops ?? ["#0b1020", "#111827", "#090d16"];
-  const cardBg = colors.cardBg || "rgba(15, 23, 42, 0.78)";
-  const cardBorder = colors.cardBorder || "rgba(255, 255, 255, 0.14)";
 
   ctx.save();
   ctx.scale(sx, sy);
@@ -1141,7 +1750,146 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, baseW, baseH);
 
-  // Optional static skin background image
+  // Authentic mai-gen-videob50 OP/ED slide mode
+  if (manifest.layoutPreset === "maigen" || isDrawableReady(assets?.introBgImage)) {
+    if (isDrawableReady(assets?.bgImage)) {
+      ctx.save();
+      ctx.filter = "brightness(0.78)";
+      drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
+      ctx.restore();
+    }
+
+    if (isDrawableReady(assets?.introBgImage)) {
+      ctx.save();
+      ctx.drawImage(assets.introBgImage, 0, 0, baseW, baseH);
+      ctx.restore();
+    } else {
+      // Crisp pastel frame fallback if introBgImage hasn't loaded yet
+      ctx.save();
+      roundRectPath(ctx, 175, 100, 1570, 880, 28);
+      ctx.fillStyle = "rgba(210, 250, 245, 0.86)";
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const introStyle = manifest.background.introTextStyle ?? {};
+    const strokeColor = introStyle.strokeColor ?? "#000000";
+    const strokeW = introStyle.strokeWidth ?? 5;
+    const textColor = introStyle.color ?? "#ffffff";
+    const bodyFs = introStyle.fontSize ?? 44;
+
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    if (!slide) {
+      ctx.font = `800 34px ${fonts.num}`;
+      ctx.fillStyle = "#ff87a3";
+      drawStyledText(ctx, "MAIMAI DX  ·  BEST 50 SHOWCASE", baseW / 2, 220, strokeColor, strokeW);
+
+      ctx.font = `900 84px ${fonts.sans}`;
+      ctx.fillStyle = textColor;
+      drawTruncatedText(ctx, data.user.displayName, baseW / 2, 295, 1340, strokeColor, strokeW + 2);
+
+      if (data.user.title) {
+        ctx.font = `700 32px ${fonts.sans}`;
+        ctx.fillStyle = "#fde047";
+        drawTruncatedText(ctx, `「${data.user.title}」`, baseW / 2, 415, 1300, strokeColor, strokeW);
+      }
+
+      ctx.font = `900 66px ${fonts.num}`;
+      const rGrad = ctx.createLinearGradient(baseW / 2 - 280, 0, baseW / 2 + 280, 0);
+      rGrad.addColorStop(0, "#ff87a3");
+      rGrad.addColorStop(0.33, "#fde047");
+      rGrad.addColorStop(0.66, "#34d399");
+      rGrad.addColorStop(1, "#38bdf8");
+      ctx.fillStyle = rGrad;
+      drawStyledText(ctx, `DX RATING  ${data.user.rating}`, baseW / 2, 498, strokeColor, strokeW + 2);
+
+      ctx.font = `800 32px ${fonts.num}`;
+      ctx.fillStyle = textColor;
+      drawStyledText(
+        ctx,
+        `OLD B35: ${data.user.b35Sum}   |   NEW B15: ${data.user.b15Sum}   |   ${data.generatedAt.slice(0, 10)}`,
+        baseW / 2,
+        612,
+        strokeColor,
+        strokeW,
+      );
+
+      ctx.font = `700 24px ${fonts.sans}`;
+      ctx.fillStyle = "#f1f5f9";
+      drawStyledText(
+        ctx,
+        "Powered by maimai Score Hub  &  mai-gen-videob50 PRiSM Skin",
+        baseW / 2,
+        742,
+        strokeColor,
+        4,
+      );
+    } else {
+      ctx.font = `800 30px ${fonts.num}`;
+      ctx.fillStyle = kind === "op" ? "#38bdf8" : "#ff87a3";
+      drawStyledText(
+        ctx,
+        kind === "op" ? "MAIMAI DX  ·  BEST 50" : "THANKS FOR WATCHING",
+        baseW / 2,
+        200,
+        strokeColor,
+        strokeW,
+      );
+
+      ctx.font = `900 66px ${fonts.sans}`;
+      ctx.fillStyle = textColor;
+      drawTruncatedText(ctx, slide.title || data.user.displayName, baseW / 2, 266, 1340, strokeColor, strokeW + 2);
+
+      if (slide.subtitle) {
+        ctx.font = `800 36px ${fonts.sans}`;
+        ctx.fillStyle = "#fde047";
+        drawTruncatedText(ctx, slide.subtitle, baseW / 2, 362, 1300, strokeColor, strokeW);
+      }
+
+      if (slide.body) {
+        ctx.font = `700 ${bodyFs}px ${fonts.sans}`;
+        ctx.fillStyle = textColor;
+        const lines = wrapTextLines(ctx, slide.body, 1280, 6);
+        const startY = slide.subtitle ? 436 : 386;
+        const lh = Math.round(bodyFs + 14);
+        lines.forEach((line, i) => {
+          drawStyledText(ctx, line, baseW / 2, startY + i * lh, strokeColor, strokeW);
+        });
+      }
+
+      ctx.font = `700 26px ${fonts.num}`;
+      ctx.fillStyle = "#f8fafc";
+      drawStyledText(
+        ctx,
+        `${data.user.displayName}  ·  Rating ${data.user.rating}  (B35 ${data.user.b35Sum} + B15 ${data.user.b15Sum})`,
+        baseW / 2,
+        806,
+        strokeColor,
+        4,
+      );
+    }
+    ctx.restore();
+
+    if (isDrawableReady(assets?.overlayImage)) {
+      ctx.save();
+      ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  // Classic OP/ED slide mode
+  const cardBg = colors.cardBg || "rgba(15, 23, 42, 0.78)";
+  const cardBorder = colors.cardBorder || "rgba(255, 255, 255, 0.14)";
+
   if (manifest.background.mode === "image" && isDrawableReady(assets?.bgImage)) {
     ctx.save();
     ctx.globalAlpha = 0.5;

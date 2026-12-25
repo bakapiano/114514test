@@ -49,6 +49,7 @@ function toClipMetrics(m: SkinStageMetrics): ClipLayoutMetrics {
 }
 
 export const THEME_PALETTES: Record<ThemePresetId, (typeof BUILTIN_SKIN_MANIFESTS)[ThemePresetId]["colors"]> = {
+  "maigen-prism": BUILTIN_SKIN_MANIFESTS["maigen-prism"].colors,
   "dark-neon": BUILTIN_SKIN_MANIFESTS["dark-neon"].colors,
   "frost-glass": BUILTIN_SKIN_MANIFESTS["frost-glass"].colors,
   "arcade-prism": BUILTIN_SKIN_MANIFESTS["arcade-prism"].colors,

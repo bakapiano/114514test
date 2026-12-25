@@ -705,6 +705,192 @@ textarea {
   word-break: break-all;
 }
 
+/* Full-Viewport Cinema Sequence Preview Overlay */
+.cinema-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: #050811;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 18px 16px;
+  gap: 10px;
+}
+
+.cinema-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.cinema-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cinema-now-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 420px;
+}
+
+.cinema-now-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.cinema-status-chip {
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.cinema-stage-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cinema-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: #000;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.78);
+  cursor: pointer;
+}
+
+.cinema-controls {
+  flex-shrink: 0;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cinema-transport-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cinema-timeline-bar {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 18px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+}
+
+.cinema-seg {
+  position: relative;
+  border: none;
+  padding: 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.1s, opacity 0.12s;
+}
+
+.cinema-seg:hover {
+  transform: scaleY(1.22);
+  z-index: 2;
+}
+
+.cinema-seg.active {
+  outline: 1.5px solid #ffffff;
+  z-index: 3;
+}
+
+.cinema-seg-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  pointer-events: none;
+}
+
+.cinema-seg.seg-op .cinema-seg-fill {
+  background: #fbbf24;
+}
+
+.cinema-seg.seg-b35 .cinema-seg-fill {
+  background: #f472b6;
+}
+
+.cinema-seg.seg-b15 .cinema-seg-fill {
+  background: #38bdf8;
+}
+
+.cinema-seg.seg-ed .cinema-seg-fill {
+  background: #a78bfa;
+}
+
+.cinema-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.legend-dot.seg-op {
+  background: #fbbf24;
+}
+
+.legend-dot.seg-b35 {
+  background: #f472b6;
+}
+
+.legend-dot.seg-b15 {
+  background: #38bdf8;
+}
+
+.legend-dot.seg-ed {
+  background: #a78bfa;
+}
+
 @media (max-width: 1100px) {
   html,
   body,

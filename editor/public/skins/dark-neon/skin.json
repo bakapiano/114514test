@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "id": "dark-neon",
+  "name": "Dark Neon",
+  "author": "maimai Score Hub",
+  "version": "1.0.0",
+  "description": "Classic midnight backdrop with vibrant cyan/magenta neon accents and minimal stage bezel.",
+  "baseWidth": 1920,
+  "baseHeight": 1080,
+  "colors": {
+    "title": "#ffffff",
+    "subText": "rgba(203, 213, 225, 0.92)",
+    "mutedText": "rgba(148, 163, 184, 0.9)",
+    "rating": "#fbbf24",
+    "b15Accent": "#38bdf8",
+    "b35Accent": "#f472b6",
+    "cardBg": "rgba(15, 23, 42, 0.78)",
+    "cardBorder": "rgba(255, 255, 255, 0.14)",
+    "commentBg": "rgba(15, 23, 42, 0.66)",
+    "stageRing": "rgba(255, 255, 255, 0.22)",
+    "difficulties": {
+      "0": "#22c55e",
+      "1": "#eab308",
+      "2": "#ef4444",
+      "3": "#9333ea",
+      "4": "#e2e8f0"
+    }
+  },
+  "background": {
+    "mode": "jacket-blur",
+    "blurPx": 30,
+    "brightness": 0.42,
+    "saturate": 1.25,
+    "gradientStops": ["#0b1020", "#111827", "#090d16"],
+    "vignetteStops": [
+      "rgba(7, 10, 19, 0.85)",
+      "rgba(7, 10, 19, 0.72)",
+      "rgba(7, 10, 19, 0.56)"
+    ]
+  },
+  "chartStage": {
+    "x": 903,
+    "y": 65,
+    "size": 950,
+    "clipCircle": true,
+    "backdropColor": "rgba(6, 9, 16, 0.82)",
+    "ringColor": "rgba(255, 255, 255, 0.22)",
+    "ringWidth": 3,
+    "bezelImage": "assets/stage_bezel.png",
+    "bezelPadding": 20
+  },
+  "slots": {
+    "topBadges": { "x": 64, "y": 50, "visible": true },
+    "jacket": { "x": 64, "y": 118, "size": 244, "radius": 22, "visible": true },
+    "meta": { "x": 336, "y": 122, "width": 508, "visible": true },
+    "title": { "x": 64, "y": 392, "maxWidth": 780, "fontSize": 40, "visible": true },
+    "artist": { "x": 64, "y": 444, "maxWidth": 780, "fontSize": 22, "visible": true },
+    "scoreCard": { "x": 64, "y": 496, "width": 780, "height": 236, "radius": 24, "visible": true },
+    "achievement": { "x": 96, "y": 520, "fontSize": 58, "visible": true },
+    "rankBadge": { "x": 684, "y": 522, "width": 132, "height": 64, "fontSize": 50, "imageDir": "assets/badges/", "visible": true },
+    "rating": { "x": 96, "y": 618, "fontSize": 44, "visible": true },
+    "dxScore": { "x": 284, "y": 618, "fontSize": 26, "visible": true },
+    "statusBadges": { "x": 816, "y": 642, "width": 190, "height": 38, "imageDir": "assets/badges/", "visible": true },
+    "commentBox": { "x": 64, "y": 756, "width": 780, "height": 204, "fontSize": 22, "radius": 18, "visible": true },
+    "footer": { "x": 64, "y": 1020, "maxWidth": 780, "fontSize": 21, "visible": true },
+    "progressBar": { "visible": true, "height": 6 }
+  }
+}

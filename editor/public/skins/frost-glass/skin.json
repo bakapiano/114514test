@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "id": "frost-glass",
+  "name": "Frost Glass",
+  "author": "maimai Score Hub",
+  "version": "1.0.0",
+  "description": "Cool translucent frost panels with arctic ice-blue highlights and crystalline frame overlay.",
+  "baseWidth": 1920,
+  "baseHeight": 1080,
+  "colors": {
+    "title": "#f8fafc",
+    "subText": "rgba(226, 232, 240, 0.94)",
+    "mutedText": "rgba(191, 219, 254, 0.85)",
+    "rating": "#fde047",
+    "b15Accent": "#7dd3fc",
+    "b35Accent": "#c4b5fd",
+    "cardBg": "rgba(241, 245, 249, 0.14)",
+    "cardBorder": "rgba(226, 232, 240, 0.34)",
+    "commentBg": "rgba(241, 245, 249, 0.12)",
+    "stageRing": "rgba(186, 230, 253, 0.45)",
+    "difficulties": {
+      "0": "#22c55e",
+      "1": "#eab308",
+      "2": "#ef4444",
+      "3": "#9333ea",
+      "4": "#e2e8f0"
+    }
+  },
+  "background": {
+    "mode": "jacket-blur",
+    "blurPx": 34,
+    "brightness": 0.48,
+    "saturate": 1.15,
+    "overlayImage": "assets/frame_overlay.png",
+    "gradientStops": ["#0f1d35", "#1c2e4a", "#0d1b2a"],
+    "vignetteStops": [
+      "rgba(14, 29, 52, 0.78)",
+      "rgba(18, 36, 62, 0.64)",
+      "rgba(12, 24, 44, 0.52)"
+    ]
+  },
+  "chartStage": {
+    "x": 903,
+    "y": 65,
+    "size": 950,
+    "clipCircle": true,
+    "backdropColor": "rgba(8, 16, 30, 0.80)",
+    "ringColor": "rgba(186, 230, 253, 0.45)",
+    "ringWidth": 3
+  },
+  "slots": {
+    "topBadges": { "x": 64, "y": 50, "visible": true },
+    "jacket": { "x": 64, "y": 118, "size": 244, "radius": 24, "visible": true },
+    "meta": { "x": 336, "y": 122, "width": 508, "visible": true },
+    "title": { "x": 64, "y": 392, "maxWidth": 780, "fontSize": 40, "visible": true },
+    "artist": { "x": 64, "y": 444, "maxWidth": 780, "fontSize": 22, "visible": true },
+    "scoreCard": { "x": 64, "y": 496, "width": 780, "height": 236, "radius": 26, "visible": true },
+    "achievement": { "x": 96, "y": 520, "fontSize": 58, "visible": true },
+    "rankBadge": { "x": 684, "y": 522, "width": 132, "height": 64, "fontSize": 50, "imageDir": "assets/badges/", "visible": true },
+    "rating": { "x": 96, "y": 618, "fontSize": 44, "visible": true },
+    "dxScore": { "x": 284, "y": 618, "fontSize": 26, "visible": true },
+    "statusBadges": { "x": 816, "y": 642, "width": 190, "height": 38, "imageDir": "assets/badges/", "visible": true },
+    "commentBox": { "x": 64, "y": 756, "width": 780, "height": 204, "fontSize": 22, "radius": 20, "visible": true },
+    "footer": { "x": 64, "y": 1020, "maxWidth": 780, "fontSize": 21, "visible": true },
+    "progressBar": { "visible": true, "height": 6 }
+  }
+}

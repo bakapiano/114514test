@@ -21,7 +21,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---
-Third-Party Notice:
-The vendored chart engine under `vendor/maimai-chart-engine/` and chart assets
-under `assets/chart/` are derived from `Lxns-Network/maimai-prober-frontend`
-under the MIT License (Copyright (c) 2026 Lxns-Network).
+Third-Party Notices:
+- The vendored chart engine under `vendor/maimai-chart-engine/` and chart assets
+  under `assets/chart/` are derived from `Lxns-Network/maimai-prober-frontend`
+  under the MIT License (Copyright (c) 2026 Lxns-Network).
+- The `skins/maigen-prism/` skin pack layout and visual assets are derived from
+  `Nick-bit233/mai-gen-videob50` under the MIT License (Copyright (c) 2024 Nickbit).

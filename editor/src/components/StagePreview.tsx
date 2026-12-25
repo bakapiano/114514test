@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
+import {
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Video,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import {
   ANSWER_SOUND_BASE_OFFSET_MS,
   AudioManager,
@@ -26,6 +35,12 @@ import {
 } from "@skin-renderer";
 import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
+import {
+  getMusicAudioUrl,
+  loadCoverImageCached,
+  loadSimaiCached,
+  pickRecorderMimeType,
+} from "../preview-cache";
 
 export interface StagePreviewProps {
   adapter: StudioAdapter;
@@ -42,21 +57,6 @@ export interface StagePreviewProps {
 
 const CANVAS_W = 1280;
 const CANVAS_H = 720;
-
-const chartCache = new Map<number, string>();
-
-async function loadSimaiCached(chartId: number): Promise<string | null> {
-  if (chartCache.has(chartId)) return chartCache.get(chartId)!;
-  try {
-    const res = await fetch(`https://assets2.lxns.net/maimai/chart/${chartId}.txt`);
-    if (!res.ok) return null;
-    const text = await res.text();
-    chartCache.set(chartId, text);
-    return text;
-  } catch {
-    return null;
-  }
-}
 
 export function StagePreview({
   adapter,
@@ -90,6 +90,12 @@ export function StagePreview({
   const [coverVersion, setCoverVersion] = useState(0);
   const draggingRef = useRef(false);
 
+  // Pure-frontend single-clip MediaRecorder state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordPct, setRecordPct] = useState(0);
+  const [recordNotice, setRecordNotice] = useState("");
+  const cancelRecordRef = useRef<(() => void) | null>(null);
+
   const clipDurationSec = useMemo(() => {
     if (activeEntry?.clipDurationSec && activeEntry.clipDurationSec > 1) {
       return activeEntry.clipDurationSec;
@@ -106,6 +112,13 @@ export function StagePreview({
     if (!chart) return null;
     return new TimingTimeline(chart.bpm, chart.bpmEvents);
   }, [chart]);
+
+  // Cancel any active browser recording when switching songs or unmounting
+  useEffect(() => {
+    return () => {
+      cancelRecordRef.current?.();
+    };
+  }, [activeEntry?.lxnsChartId, activeEntry?.chartIndex]);
 
   // 1. Load simai chart & cover image whenever activeEntry changes
   useEffect(() => {
@@ -126,31 +139,13 @@ export function StagePreview({
     let cancelled = false;
     setStatusText("加载谱面与曲绘中...");
 
-    // Load jacket image via CORS-safe BFF / Desktop cover proxy with direct CDN fallbacks
-    const coverCandidates: Array<{ url: string; cors: boolean }> = [
-      { url: adapter.getCoverUrl(activeEntry.lxnsMusicId), cors: true },
-      { url: `https://assets.lxns.net/maimai/jacket/${activeEntry.lxnsMusicId}.png`, cors: false },
-      { url: `https://www.diving-fish.com/covers/${activeEntry.musicId.padStart(5, "0")}.png`, cors: false },
-    ];
-    let candidateIdx = 0;
-
-    const tryNextCover = () => {
-      if (cancelled || candidateIdx >= coverCandidates.length) return;
-      const cand = coverCandidates[candidateIdx++];
-      const img = new Image();
-      if (cand.cors) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (!cancelled) {
-          coverImgRef.current = img;
-          setCoverVersion((v) => v + 1);
-        }
-      };
-      img.onerror = () => {
-        tryNextCover();
-      };
-      img.src = cand.url;
-    };
-    tryNextCover();
+    // Load jacket image via shared CORS-safe proxy cache
+    loadCoverImageCached(adapter, activeEntry.lxnsMusicId, activeEntry.musicId).then((img) => {
+      if (!cancelled) {
+        coverImgRef.current = img;
+        setCoverVersion((v) => v + 1);
+      }
+    });
 
     // Load simai chart
     loadSimaiCached(activeEntry.lxnsChartId).then((simaiText) => {
@@ -310,16 +305,16 @@ export function StagePreview({
     });
   };
 
-  // Re-draw static preview frame when paused & parameters change
+  // Re-draw static preview frame when paused & not recording
   useEffect(() => {
-    if (!isPlaying) {
+    if (!isPlaying && !isRecording) {
       drawFrameAt(playOffsetSec);
     }
   });
 
   // 4. Playback loop (synced to <audio> element + optional AudioManager hit sounds)
   useEffect(() => {
-    if (!isPlaying || !activeEntry || !clipWindow || previewSlide) return;
+    if (!isPlaying || isRecording || !activeEntry || !clipWindow || previewSlide) return;
 
     const audioEl = audioElRef.current;
     let rafId = 0;
@@ -408,6 +403,7 @@ export function StagePreview({
     };
   }, [
     isPlaying,
+    isRecording,
     activeEntry?.lxnsChartId,
     clipWindow?.startChartMs,
     clipDurationSec,
@@ -417,6 +413,199 @@ export function StagePreview({
     skinAssets,
     skinVersion,
   ]);
+
+  // Pure-frontend single-clip MediaRecorder export (zero server, zero FFmpeg)
+  const handleBrowserRecordClip = async () => {
+    const canvas = mainCanvasRef.current;
+    if (!canvas || !activeEntry || isRecording) return;
+
+    let mimeChoice: { mimeType: string; ext: string };
+    try {
+      mimeChoice = pickRecorderMimeType();
+    } catch (err) {
+      setRecordNotice((err as Error).message);
+      return;
+    }
+
+    setIsPlaying(false);
+    setIsRecording(true);
+    setRecordPct(0);
+    setRecordNotice("正在准备浏览器录制...");
+
+    let cancelled = false;
+    let rafId = 0;
+    let recorder: MediaRecorder | null = null;
+    let recAudioCtx: AudioContext | null = null;
+    let recAudioEl: HTMLAudioElement | null = null;
+    let recAudioMgr: AudioManager | null = null;
+
+    const cleanup = () => {
+      cancelAnimationFrame(rafId);
+      if (recAudioEl) {
+        recAudioEl.pause();
+        recAudioEl.src = "";
+      }
+      recAudioMgr?.reset(undefined, true);
+      if (recAudioCtx) {
+        void recAudioCtx.close().catch(() => {});
+      }
+      cancelRecordRef.current = null;
+      setIsRecording(false);
+    };
+
+    cancelRecordRef.current = () => {
+      cancelled = true;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanup();
+      setRecordNotice("已取消浏览器试看录制");
+    };
+
+    try {
+      const videoStream = canvas.captureStream(30);
+      const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
+
+      const musicStartSec = clipWindow?.musicStartSec ?? activeEntry.clipStartSec ?? 0;
+      const startChartMs = clipWindow?.startChartMs ?? 0;
+
+      // Setup isolated AudioContext + MediaStreamAudioDestinationNode to capture music + hit SFX
+      try {
+        recAudioCtx = new AudioContext();
+        if (recAudioCtx.state === "suspended") {
+          await recAudioCtx.resume().catch(() => {});
+        }
+        const dest = recAudioCtx.createMediaStreamDestination();
+
+        // Mix MP3 into recorded stream
+        recAudioEl = new Audio();
+        recAudioEl.crossOrigin = "anonymous";
+        recAudioEl.preload = "auto";
+        recAudioEl.src = getMusicAudioUrl(activeEntry.lxnsMusicId);
+        const musicGain = recAudioCtx.createGain();
+        musicGain.gain.value = Math.max(0, Math.min(1, data.settings.musicVolume ?? 0.78));
+        const srcNode = recAudioCtx.createMediaElementSource(recAudioEl);
+        srcNode.connect(musicGain);
+        musicGain.connect(dest);
+        musicGain.connect(recAudioCtx.destination);
+
+        // Mix 11-sound hit SFX into recorded stream if enabled
+        if (sfxEnabled) {
+          recAudioMgr = new AudioManager({
+            audioContext: recAudioCtx,
+            outputNode: dest,
+            initialVolume: (data.settings.sfxVolume ?? 0.42) * 0.65,
+            initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
+          });
+          await recAudioMgr.init();
+          recAudioMgr.setEnabled(true);
+          recAudioMgr.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
+          recAudioMgr.reset(startChartMs, true);
+        }
+
+        const audioTracks = dest.stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          tracks.push(audioTracks[0]);
+        }
+      } catch {
+        // Fallback cleanly to video-only recording if AudioContext/CORS fails
+      }
+
+      if (cancelled) return;
+
+      const combinedStream = new MediaStream(tracks);
+      const chunks: BlobPart[] = [];
+      recorder = new MediaRecorder(
+        combinedStream,
+        mimeChoice.mimeType
+          ? { mimeType: mimeChoice.mimeType, videoBitsPerSecond: 4_500_000 }
+          : { videoBitsPerSecond: 4_500_000 },
+      );
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const donePromise = new Promise<Blob>((resolve) => {
+        recorder!.onstop = () => {
+          resolve(new Blob(chunks, { type: mimeChoice.mimeType || "video/webm" }));
+        };
+      });
+
+      drawFrameAt(0);
+      recorder.start(250);
+      setRecordNotice(`正在实时录制 ${clipDurationSec}s 试看片段...`);
+
+      if (recAudioEl) {
+        try {
+          recAudioEl.currentTime = Math.max(0, musicStartSec);
+          await recAudioEl.play();
+        } catch {
+          // continue visual recording even if MP3 fails
+        }
+      }
+
+      const startWall = performance.now();
+
+      const tickRec = (now: number) => {
+        if (cancelled) return;
+        let offsetSec: number;
+        if (
+          recAudioEl &&
+          !recAudioEl.paused &&
+          Number.isFinite(recAudioEl.currentTime) &&
+          recAudioEl.currentTime >= musicStartSec - 0.1
+        ) {
+          offsetSec = recAudioEl.currentTime - musicStartSec;
+        } else {
+          offsetSec = (now - startWall) / 1000;
+        }
+
+        const clamped = Math.max(0, Math.min(clipDurationSec, offsetSec));
+        setPlayOffsetSec(clamped);
+        setRecordPct(Math.round((clamped / Math.max(0.1, clipDurationSec)) * 100));
+        drawFrameAt(clamped);
+
+        if (sfxEnabled && recAudioMgr && preparedEventsRef.current.length > 0) {
+          recAudioMgr.schedule(preparedEventsRef.current, startChartMs + clamped * 1000, 1);
+        }
+
+        if (offsetSec >= clipDurationSec) {
+          if (recorder && recorder.state !== "inactive") {
+            recorder.stop();
+          }
+          return;
+        }
+        rafId = requestAnimationFrame(tickRec);
+      };
+
+      rafId = requestAnimationFrame(tickRec);
+      const outBlob = await donePromise;
+      if (cancelled) return;
+
+      const url = URL.createObjectURL(outBlob);
+      const a = document.createElement("a");
+      const safeTitle = activeEntry.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
+      a.href = url;
+      a.download = `preview_${activeEntry.section}_${activeEntry.rank}_${safeTitle}.${mimeChoice.ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      cleanup();
+      setRecordPct(100);
+      setRecordNotice(
+        `✅ 试看片段已导出 (${(outBlob.size / 1048576).toFixed(1)} MB · .${mimeChoice.ext})`,
+      );
+      window.setTimeout(() => setRecordNotice(""), 5000);
+    } catch (err) {
+      cleanup();
+      setRecordNotice(`浏览器录制失败: ${(err as Error).message}`);
+    }
+  };
 
   // Waveform click/drag to scrub clipStartSec
   const applyWaveformPointer = (clientX: number) => {
@@ -449,7 +638,7 @@ export function StagePreview({
             ref={audioElRef}
             preload="metadata"
             crossOrigin="anonymous"
-            src={`https://assets2.lxns.net/maimai/music/${activeEntry.lxnsMusicId}.mp3`}
+            src={getMusicAudioUrl(activeEntry.lxnsMusicId)}
           />
 
           <div className="timeline-panel">
@@ -457,6 +646,7 @@ export function StagePreview({
               <div className="transport-left">
                 <button
                   className="btn btn-primary"
+                  disabled={isRecording}
                   onClick={() => setIsPlaying((p) => !p)}
                   title="播放 / 暂停当前片段预览"
                 >
@@ -465,6 +655,7 @@ export function StagePreview({
                 </button>
                 <button
                   className="btn"
+                  disabled={isRecording}
                   onClick={() => {
                     setPlayOffsetSec(0);
                     if (audioElRef.current && clipWindow) {
@@ -478,12 +669,32 @@ export function StagePreview({
                 </button>
                 <button
                   className={`btn ${sfxEnabled ? "" : "btn-ghost"}`}
+                  disabled={isRecording}
                   onClick={() => setSfxEnabled((v) => !v)}
                   title="开关打击音预览"
                 >
                   {sfxEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
                   打击音 {sfxEnabled ? "开" : "关"}
                 </button>
+                {!isRecording ? (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => void handleBrowserRecordClip()}
+                    title="纯浏览器实时录制当前单曲试看视频（无需服务器或 FFmpeg）"
+                  >
+                    <Video size={13} />
+                    浏览器导出试看片段
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-sm btn-accent"
+                    onClick={() => cancelRecordRef.current?.()}
+                    title="停止并取消当前录制"
+                  >
+                    <Square size={12} />
+                    录制中 {recordPct}% (取消)
+                  </button>
+                )}
               </div>
 
               <div className="transport-right">
@@ -493,11 +704,11 @@ export function StagePreview({
                 </span>
                 <button
                   className="btn btn-sm"
+                  disabled={isRecording || activeEntry.clipStartSec === undefined}
                   onClick={() => {
                     onChangeClipStart(undefined);
                     setPlayOffsetSec(0);
                   }}
-                  disabled={activeEntry.clipStartSec === undefined}
                   title="恢复按 Note 密度自动选择的高潮起点"
                 >
                   <Sparkles size={12} />
@@ -506,15 +717,22 @@ export function StagePreview({
               </div>
             </div>
 
+            {recordNotice && (
+              <div style={{ fontSize: 11, color: "var(--accent)", padding: "0 2px" }}>
+                {recordNotice}
+              </div>
+            )}
+
             <div
               ref={waveformRef}
               className="waveform-box"
               onMouseDown={(e) => {
+                if (isRecording) return;
                 draggingRef.current = true;
                 applyWaveformPointer(e.clientX);
               }}
               onMouseMove={(e) => {
-                if (draggingRef.current) applyWaveformPointer(e.clientX);
+                if (draggingRef.current && !isRecording) applyWaveformPointer(e.clientX);
               }}
               onMouseUp={() => {
                 draggingRef.current = false;

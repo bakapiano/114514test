@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "arcade-prism",
+  "name": "Arcade PRiSM",
+  "author": "maimai Score Hub",
+  "version": "1.0.0",
+  "description": "PRiSM-inspired neon purple arcade cabinet skin with glowing stage bezel, jacket frame, and HUD overlay.",
+  "baseWidth": 1920,
+  "baseHeight": 1080,
+  "colors": {
+    "title": "#ffffff",
+    "subText": "rgba(243, 232, 255, 0.92)",
+    "mutedText": "rgba(216, 180, 254, 0.85)",
+    "rating": "#fbbf24",
+    "b15Accent": "#22d3ee",
+    "b35Accent": "#fb7185",
+    "cardBg": "rgba(30, 18, 56, 0.80)",
+    "cardBorder": "rgba(244, 114, 182, 0.38)",
+    "commentBg": "rgba(30, 18, 56, 0.68)",
+    "stageRing": "rgba(244, 114, 182, 0.42)",
+    "difficulties": {
+      "0": "#22c55e",
+      "1": "#eab308",
+      "2": "#ef4444",
+      "3": "#9333ea",
+      "4": "#e2e8f0"
+    }
+  },
+  "background": {
+    "mode": "jacket-blur",
+    "blurPx": 28,
+    "brightness": 0.44,
+    "saturate": 1.3,
+    "overlayImage": "assets/frame_overlay.png",
+    "gradientStops": ["#1a0b2e", "#24113d", "#0c1433"],
+    "vignetteStops": [
+      "rgba(24, 10, 44, 0.84)",
+      "rgba(18, 16, 48, 0.70)",
+      "rgba(10, 18, 42, 0.58)"
+    ]
+  },
+  "chartStage": {
+    "x": 903,
+    "y": 65,
+    "size": 950,
+    "clipCircle": true,
+    "backdropColor": "rgba(10, 6, 24, 0.84)",
+    "ringColor": "rgba(244, 114, 182, 0.42)",
+    "ringWidth": 3,
+    "bezelImage": "assets/stage_bezel.png",
+    "bezelPadding": 24
+  },
+  "slots": {
+    "topBadges": { "x": 64, "y": 50, "visible": true },
+    "jacket": { "x": 64, "y": 118, "size": 244, "radius": 22, "frameImage": "assets/jacket_frame.png", "visible": true },
+    "meta": { "x": 336, "y": 122, "width": 508, "visible": true },
+    "title": { "x": 64, "y": 392, "maxWidth": 780, "fontSize": 40, "visible": true },
+    "artist": { "x": 64, "y": 444, "maxWidth": 780, "fontSize": 22, "visible": true },
+    "scoreCard": { "x": 64, "y": 496, "width": 780, "height": 236, "radius": 24, "visible": true },
+    "achievement": { "x": 96, "y": 520, "fontSize": 58, "visible": true },
+    "rankBadge": { "x": 684, "y": 522, "width": 132, "height": 64, "fontSize": 50, "imageDir": "assets/badges/", "visible": true },
+    "rating": { "x": 96, "y": 618, "fontSize": 44, "visible": true },
+    "dxScore": { "x": 284, "y": 618, "fontSize": 26, "visible": true },
+    "statusBadges": { "x": 816, "y": 642, "width": 190, "height": 38, "imageDir": "assets/badges/", "visible": true },
+    "commentBox": { "x": 64, "y": 756, "width": 780, "height": 204, "fontSize": 22, "radius": 18, "visible": true },
+    "footer": { "x": 64, "y": 1020, "maxWidth": 780, "fontSize": 21, "visible": true },
+    "progressBar": { "visible": true, "height": 6 }
+  }
+}

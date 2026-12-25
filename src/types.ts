@@ -2,7 +2,7 @@ import type { SkinSource } from "./skin-types";
 
 export type { SkinSource };
 export type MirrorModeOption = "none" | "horizontal" | "vertical" | "rotate180";
-export type ThemePresetId = "dark-neon" | "frost-glass" | "arcade-prism";
+export type ThemePresetId = "maigen-prism" | "dark-neon" | "frost-glass" | "arcade-prism";
 
 export interface B50User {
   friendCode?: string;
