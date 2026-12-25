@@ -78,6 +78,8 @@ async function main() {
     "fps",
     "duration",
     "hi-speed",
+    "music-offset",
+    "sound-offset",
     "preset",
     "encoder",
     "hwaccel",

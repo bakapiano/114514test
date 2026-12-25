@@ -7,9 +7,11 @@ import {
 export interface ClipWindow {
   startChartMs: number;
   endChartMs: number;
+  /** Exact music playback start time in seconds (may be negative if clip starts during lead-in; audio mixer pads silence) */
   musicStartSec: number;
   leadInMs: number;
   firstMs: number;
+  musicOffsetMs: number;
 }
 
 export interface DensityProfile {
@@ -40,29 +42,68 @@ function noteWeight(note: Note): number {
   }
 }
 
+/**
+ * Exact Lxns lead-in duration (4 beats at initial chart BPM).
+ * Matches `SimaiParser.ts` (which prepends `{ timing: 0, bpm: firstBpm }` and shifts all events by +4 beats)
+ * and `Lxns-Network/maimai-prober-frontend/src/pages/public/Chart/utils/timeConversion.ts`.
+ */
 export function getLeadInMs(bpm: number): number {
   const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
   return (60_000 * 4) / safeBpm;
 }
 
 /**
+ * Canonical Lxns conversion: chart timeline ms -> MP3 audio time in seconds.
+ * Formula: `(chartTimeMs - leadInMs - musicOffsetMs + firstMs) / 1000`.
+ */
+export function chartMsToMusicSec(
+  chartTimeMs: number,
+  leadInMs: number,
+  firstMs = 0,
+  musicOffsetMs = 0,
+): number {
+  return (chartTimeMs - leadInMs - musicOffsetMs + firstMs) / 1000;
+}
+
+/**
+ * Canonical Lxns conversion: MP3 audio time in seconds -> chart timeline ms.
+ * Formula: `musicTimeSec * 1000 + leadInMs + musicOffsetMs - firstMs`.
+ */
+export function musicSecToChartMs(
+  musicTimeSec: number,
+  leadInMs: number,
+  firstMs = 0,
+  musicOffsetMs = 0,
+): number {
+  return musicTimeSec * 1000 + leadInMs + musicOffsetMs - firstMs;
+}
+
+/**
  * Computes weighted note density per bucket in **audio seconds** (for waveform UI).
  */
-export function computeDensityProfile(chart: Chart, bucketSec = 1.0): DensityProfile {
+export function computeDensityProfile(
+  chart: Chart,
+  bucketSec = 1.0,
+  musicOffsetMs = 0,
+): DensityProfile {
   const leadInMs = getLeadInMs(chart.bpm);
   const firstMs = chart.firstMs ?? 0;
+  const safeOffsetMs = Number.isFinite(musicOffsetMs) ? musicOffsetMs : 0;
   const timeline = new TimingTimeline(chart.bpm, chart.bpmEvents);
 
   let maxChartMs = timeline.msFromBeat(Math.max(4, chart.measures * 4));
   for (const note of chart.notes) {
     if (note.timingMs > maxChartMs) maxChartMs = note.timingMs;
   }
-  const totalDurationSec = Math.max(15, (maxChartMs - leadInMs + firstMs) / 1000 + 2);
+  const totalDurationSec = Math.max(
+    15,
+    chartMsToMusicSec(maxChartMs, leadInMs, firstMs, safeOffsetMs) + 2,
+  );
   const numBuckets = Math.max(1, Math.ceil(totalDurationSec / bucketSec));
   const buckets = new Array<number>(numBuckets).fill(0);
 
   for (const note of chart.notes) {
-    const audioSec = (note.timingMs - leadInMs + firstMs) / 1000;
+    const audioSec = chartMsToMusicSec(note.timingMs, leadInMs, firstMs, safeOffsetMs);
     const idx = Math.floor(audioSec / bucketSec);
     if (idx >= 0 && idx < numBuckets) {
       buckets[idx] += noteWeight(note);
@@ -80,25 +121,30 @@ export function computeDensityProfile(chart: Chart, bucketSec = 1.0): DensityPro
 /**
  * Picks the highest-density climax window of `durationSec` from the chart.
  * Excludes intro/outro margins and snaps start to the nearest measure boundary.
+ * Uses the exact Lxns `leadInMs` / `firstMs` / `musicOffsetMs` mapping so browser
+ * preview and offline FFmpeg rendering agree to 0.0ms.
  */
 export function selectHighlightWindow(
   chart: Chart,
   durationSec: number,
   explicitMusicStartSec?: number,
+  musicOffsetMs = 0,
 ): ClipWindow {
   const leadInMs = getLeadInMs(chart.bpm);
   const firstMs = chart.firstMs ?? 0;
+  const safeOffsetMs = Number.isFinite(musicOffsetMs) ? musicOffsetMs : 0;
   const durationMs = durationSec * 1000;
   const timeline = new TimingTimeline(chart.bpm, chart.bpmEvents);
 
   if (typeof explicitMusicStartSec === "number" && Number.isFinite(explicitMusicStartSec)) {
-    const startChartMs = explicitMusicStartSec * 1000 + leadInMs - firstMs;
+    const startChartMs = musicSecToChartMs(explicitMusicStartSec, leadInMs, firstMs, safeOffsetMs);
     return {
       startChartMs,
       endChartMs: startChartMs + durationMs,
       musicStartSec: explicitMusicStartSec,
       leadInMs,
       firstMs,
+      musicOffsetMs: safeOffsetMs,
     };
   }
 
@@ -123,10 +169,11 @@ export function selectHighlightWindow(
     prefix[i + 1] = prefix[i] + weights[i];
   }
 
-  const windowBuckets = Math.max(1, Math.round(durationMs / bucketMs));
-  const minStartMs = Math.max(leadInMs + 12_000, leadInMs - firstMs);
+  const minAllowedChartMs = musicSecToChartMs(0, leadInMs, firstMs, safeOffsetMs);
+  const minStartMs = Math.max(leadInMs + 12_000, minAllowedChartMs);
   const maxStartMs = Math.max(minStartMs, maxChartMs - durationMs - 4_000);
 
+  const windowBuckets = Math.max(1, Math.round(durationMs / bucketMs));
   const minBucket = Math.min(numBuckets - 1, Math.floor(minStartMs / bucketMs));
   const maxBucket = Math.min(
     Math.max(minBucket, numBuckets - windowBuckets),
@@ -151,7 +198,6 @@ export function selectHighlightWindow(
   const snappedBeat = Math.max(4, Math.round(rawBeat / 4) * 4);
   let startChartMs = timeline.msFromBeat(snappedBeat);
 
-  const minAllowedChartMs = leadInMs - firstMs;
   if (startChartMs < minAllowedChartMs) {
     startChartMs = minAllowedChartMs;
   }
@@ -159,12 +205,13 @@ export function selectHighlightWindow(
     startChartMs = Math.max(minAllowedChartMs, maxChartMs - durationMs);
   }
 
-  const musicStartSec = (startChartMs - leadInMs + firstMs) / 1000;
+  const musicStartSec = chartMsToMusicSec(startChartMs, leadInMs, firstMs, safeOffsetMs);
   return {
     startChartMs,
     endChartMs: startChartMs + durationMs,
-    musicStartSec: Math.max(0, musicStartSec),
+    musicStartSec,
     leadInMs,
     firstMs,
+    musicOffsetMs: safeOffsetMs,
   };
 }

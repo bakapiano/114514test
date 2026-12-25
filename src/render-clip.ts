@@ -96,15 +96,17 @@ export async function renderSingleClip(opts: {
     }
   }
 
-  // 3. Pick highlight climax window
+  // 3. Pick highlight climax window (using exact Lxns leadInMs / firstMs / musicOffsetMs math)
+  const musicOffsetMs = opts.settings.musicOffsetMs ?? 0;
   const clipWindow: ClipWindow = chart
-    ? selectHighlightWindow(chart, clipDurationSec, opts.entry.clipStartSec)
+    ? selectHighlightWindow(chart, clipDurationSec, opts.entry.clipStartSec, musicOffsetMs)
     : {
         startChartMs: 0,
         endChartMs: clipDurationSec * 1000,
         musicStartSec: opts.entry.clipStartSec ?? 30,
         leadInMs: 0,
         firstMs: 0,
+        musicOffsetMs,
       };
 
   // 4. Mix audio (original music + hit sounds) to temp PCM file
@@ -118,6 +120,7 @@ export async function renderSingleClip(opts: {
     musicVolume: opts.settings.musicVolume,
     sfxVolume: opts.settings.sfxVolume,
     fadeSec: opts.settings.audioFadeSec,
+    soundOffsetMs: opts.settings.soundOffsetMs ?? 0,
     outputPcmPath: tempPcmPath,
   });
 

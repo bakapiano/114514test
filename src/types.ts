@@ -25,6 +25,10 @@ export interface B50RenderSettings {
   musicVolume: number;
   sfxVolume: number;
   audioFadeSec: number;
+  /** Audio-vs-chart offset in ms (matches Lxns useGameSettingsStore.musicOffset, default 0) */
+  musicOffsetMs?: number;
+  /** Hit-sound timing offset in ms (matches Lxns useGameSettingsStore.soundOffset, default 0) */
+  soundOffsetMs?: number;
   mirrorMode?: MirrorModeOption;
   showFireworks?: boolean;
   showHitEffect?: boolean;
@@ -108,6 +112,8 @@ export const DEFAULT_SETTINGS: B50RenderSettings = {
   musicVolume: 0.78,
   sfxVolume: 0.42,
   audioFadeSec: 0.8,
+  musicOffsetMs: 0,
+  soundOffsetMs: 0,
   mirrorMode: "none",
   showFireworks: true,
   showHitEffect: true,

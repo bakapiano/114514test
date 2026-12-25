@@ -75,6 +75,14 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
   if (args.fps) settings.fps = Number(args.fps) || settings.fps;
   if (args.duration) settings.clipDurationSec = Number(args.duration) || settings.clipDurationSec;
   if (args["hi-speed"]) settings.hiSpeed = Number(args["hi-speed"]) || settings.hiSpeed;
+  if (args["music-offset"] !== undefined) {
+    const v = Number(args["music-offset"]);
+    if (Number.isFinite(v)) settings.musicOffsetMs = v;
+  }
+  if (args["sound-offset"] !== undefined) {
+    const v = Number(args["sound-offset"]);
+    if (Number.isFinite(v)) settings.soundOffsetMs = v;
+  }
 
   return {
     schemaVersion: parsed.schemaVersion ?? 2,
