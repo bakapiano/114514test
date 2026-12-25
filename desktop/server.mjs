@@ -1100,6 +1100,8 @@ function buildMissingDistHtml() {
 </html>`;
 }
 
+let uiHtmlRequests = 0;
+
 async function serveStaticEditor(req, res, pathname) {
   let relPath = decodeURIComponent(pathname);
   if (relPath === "/") relPath = "/index.html";
@@ -1149,6 +1151,7 @@ async function serveStaticEditor(req, res, pathname) {
   const mime = MIME_TYPES[ext] || "application/octet-stream";
 
   if (ext === ".html") {
+    uiHtmlRequests += 1;
     const html = injectDesktopBridge(await readFile(fullPath, "utf8"));
     res.writeHead(200, {
       "Content-Type": mime,
@@ -1198,6 +1201,7 @@ async function handleRequest(req, res) {
         githubRequired: false,
         ...sys,
         activeJobs,
+        uiHtmlRequests,
       });
     }
 

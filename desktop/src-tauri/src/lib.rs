@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent, Url};
+use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Debug, Deserialize)]
 struct BridgeReadyInfo {
@@ -124,13 +124,38 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
         }
     }
 
-    // Last resort
     let fallback_root = manifest_dir
         .parent()
         .and_then(|p| p.parent())
         .unwrap_or(&manifest_dir)
         .to_path_buf();
     build_paths_from_root(fallback_root)
+}
+
+fn find_node_executable() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        for candidate in [
+            PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
+        ] {
+            if candidate.is_file() {
+                // Still prefer PATH `node` if available, falling back to standard install path
+                if Command::new("node")
+                    .arg("--version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok()
+                {
+                    return PathBuf::from("node");
+                }
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("node")
 }
 
 fn terminate_child(child: &mut Child) {
@@ -157,13 +182,15 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
     ));
     let _ = fs::remove_file(&ready_file);
 
+    let node_bin = find_node_executable();
     log_line(&format!(
-        "Starting local bridge: script={} cwd={}",
+        "Starting local bridge: node={} script={} cwd={}",
+        node_bin.display(),
         paths.server_script.display(),
         paths.project_root.display()
     ));
 
-    let mut cmd = Command::new("node");
+    let mut cmd = Command::new(&node_bin);
     cmd.arg(&paths.server_script)
         .arg("--port")
         .arg("0")
@@ -187,7 +214,7 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn local Node bridge (`node`): {e}"))?;
+        .map_err(|e| format!("Failed to spawn local Node bridge (`{}`): {e}", node_bin.display()))?;
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
@@ -222,7 +249,7 @@ pub fn run() {
         .manage(bridge_state)
         .setup(|app| {
             let paths = locate_bridge_paths(app);
-            match start_local_bridge(&paths) {
+            let (webview_url, init_script) = match start_local_bridge(&paths) {
                 Ok((child, info, ready_file)) => {
                     let state = app.state::<BridgeState>();
                     if let Ok(mut guard) = state.child.lock() {
@@ -231,16 +258,43 @@ pub fn run() {
                     if let Ok(mut guard) = state.ready_file.lock() {
                         *guard = Some(ready_file);
                     }
-                    if let Some(window) = app.get_webview_window("main") {
-                        if let Ok(parsed_url) = Url::parse(&info.url) {
-                            let _ = window.navigate(parsed_url);
+                    let api_base = format!("{}/local-api", info.url.trim_end_matches('/'));
+                    let script = format!(
+                        "window.__B50_DESKTOP_API__ = Object.freeze({{ baseUrl: {:?}, version: \"1.0.0\", githubRequired: false }}); window.dispatchEvent(new Event(\"b50-desktop-api-ready\"));",
+                        api_base
+                    );
+                    match Url::parse(&info.url) {
+                        Ok(parsed_url) => {
+                            log_line(&format!(
+                                "Creating WebView2 window directly on {}",
+                                parsed_url
+                            ));
+                            (WebviewUrl::External(parsed_url), Some(script))
+                        }
+                        Err(e) => {
+                            log_line(&format!("Invalid bridge URL '{}': {e}", info.url));
+                            (WebviewUrl::App("index.html".into()), Some(script))
                         }
                     }
                 }
                 Err(err) => {
                     log_line(&format!("Failed to start local desktop bridge: {err}"));
+                    (WebviewUrl::App("index.html".into()), None)
                 }
+            };
+
+            let mut builder = WebviewWindowBuilder::new(app, "main", webview_url)
+                .title("maimai B50 Video Studio (Desktop)")
+                .inner_size(1440.0, 920.0)
+                .min_inner_size(1024.0, 680.0)
+                .resizable(true)
+                .center();
+
+            if let Some(script) = init_script {
+                builder = builder.initialization_script(&script);
             }
+
+            builder.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())

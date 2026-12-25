@@ -9,18 +9,7 @@
     "frontendDist": "../../editor/dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "maimai B50 Video Studio (Desktop)",
-        "width": 1440,
-        "height": 920,
-        "minWidth": 1024,
-        "minHeight": 680,
-        "resizable": true,
-        "center": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
