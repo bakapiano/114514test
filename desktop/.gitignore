@@ -1,4 +1,5 @@
 .runtime/
+.cache/
 node_modules/
 dist-portable/
 src-tauri/target/

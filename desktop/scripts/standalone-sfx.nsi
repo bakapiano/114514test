@@ -1,9 +1,11 @@
-; maimai B50 Video Studio — Single-File Ephemeral Self-Extracting Launcher (Strategy B)
+; maimai B50 Video Studio — Single-File Cached Self-Extracting Launcher
 ; - Zero UAC (`RequestExecutionLevel user`), zero wizard clicks (`SilentInstall silent`)
-; - Solid LZMA compression of the full portable bundle
-; - Extracts to %TEMP%\maimai-b50-studio-<pid>-<tick>\, sets B50_DEFAULT_OUT_DIR=$EXEDIR\maimai-b50-output
-; - Runs maimai-b50-video-studio.exe synchronously (ExecWait)
-; - 100% removes %TEMP%\maimai-b50-studio-<pid>-<tick>\ on exit with retry loop (zero residue)
+; - Solid LZMA compression of the full slim portable bundle
+; - Extracts once to %TEMP%\maimai-b50-studio-runtime\<BUILD_ID>\ and writes `.ready`
+; - Subsequent launches detect `.ready` and launch instantly (<0.5s, zero re-extraction!)
+; - Automatically sweeps older sibling <OLD_BUILD_ID> folders on upgrade
+; - Passes B50_DEFAULT_OUT_DIR=$EXEDIR\maimai-b50-output so rendered MP4s save right next to this .exe
+; - Non-blocking `Exec` so this launcher exits immediately without staying resident
 
 Unicode true
 Name "maimai B50 Video Studio"
@@ -26,48 +28,53 @@ VIAddVersionKey "FileDescription" "maimai B50 Video Studio — Standalone Portab
 VIAddVersionKey "FileVersion" "1.0.0.0"
 VIAddVersionKey "ProductVersion" "1.0.0.0"
 VIAddVersionKey "CompanyName" "bakapiano"
+VIAddVersionKey "LegalCopyright" "Copyright (c) bakapiano"
 
 Section "RunStandalone"
-  ; 1. Best-effort sweep of stale %TEMP%\maimai-b50-studio-* dirs from prior crashed runs
-  ;    (Active instances keep their files locked, so RMDir /r naturally skips them)
-  FindFirst $0 $1 "$TEMP\maimai-b50-studio-*"
-  ${DoWhile} $1 != ""
-    RMDir /r "$TEMP\$1"
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
+  StrCpy $INSTDIR "$TEMP\maimai-b50-studio-runtime\${BUILD_ID}"
 
-  ; 2. Compute unique ephemeral unpack directory in %TEMP%
-  System::Call 'kernel32::GetCurrentProcessId() i .r0'
-  System::Call 'kernel32::GetTickCount() i .r1'
-  StrCpy $INSTDIR "$TEMP\maimai-b50-studio-$0-$1"
-
-  ; 3. Show brief auto-closing banner while decompressing (zero clicks needed)
-  Banner::show /NOUNLOAD /set 76 "maimai B50 Video Studio" "正在准备本机离线渲染环境，请稍候..."
-
-  ; 4. Extract entire self-contained portable bundle
-  SetOutPath "$INSTDIR"
-  File /r "${STAGE_DIR}\*.*"
-
-  ; 5. Point default output directory right next to this single .exe (NEVER inside %TEMP%!)
+  ; Always save rendered videos next to this single .exe (NEVER inside %TEMP%!)
   System::Call 'kernel32::SetEnvironmentVariableW(w "B50_DEFAULT_OUT_DIR", w "$EXEDIR\maimai-b50-output") i .r2'
 
-  ; 6. Close decompression banner and run the Tauri desktop app until user closes it
-  Banner::destroy
-  ExecWait '"$INSTDIR\maimai-b50-video-studio.exe"'
+  ; Fast path: if this exact BUILD_ID is already extracted & ready, skip extraction completely!
+  ${IfNot} ${FileExists} "$INSTDIR\.ready"
+    Banner::show /NOUNLOAD /set 76 "maimai B50 Video Studio" "首次启动正在解压离线渲染引擎，后续启动将秒开..."
 
-  ; 7. Release CWD handle and wipe ephemeral %TEMP% directory completely (retry loop for late file handles)
-  SetOutPath "$TEMP"
-  StrCpy $3 0
-  ${DoWhile} $3 < 15
-    RMDir /r "$INSTDIR"
-    ${IfNot} ${FileExists} "$INSTDIR\*.*"
-      RMDir "$INSTDIR"
-    ${EndIf}
-    ${IfNot} ${FileExists} "$INSTDIR"
-      ${ExitDo}
-    ${EndIf}
-    Sleep 300
-    IntOp $3 $3 + 1
-  ${Loop}
+    ; Non-fatal sweep of older cached versions under %TEMP%\maimai-b50-studio-runtime\*
+    FindFirst $0 $1 "$TEMP\maimai-b50-studio-runtime\*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "."
+      ${AndIf} $1 != ".."
+      ${AndIf} $1 != "${BUILD_ID}"
+        RMDir /r "$TEMP\maimai-b50-studio-runtime\$1"
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
+
+    ; Best-effort sweep of legacy ephemeral %TEMP%\maimai-b50-studio-* folders
+    FindFirst $0 $1 "$TEMP\maimai-b50-studio-*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "maimai-b50-studio-runtime"
+        RMDir /r "$TEMP\$1"
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
+
+    ; Extract full self-contained portable runtime
+    SetOutPath "$INSTDIR"
+    File /r "${STAGE_DIR}\*.*"
+
+    ; Atomically mark extraction complete only after all files are written
+    FileOpen $4 "$INSTDIR\.ready" w
+    FileWrite $4 "${BUILD_ID}"
+    FileClose $4
+
+    Banner::destroy
+  ${EndIf}
+
+  ; Launch app immediately and let this wrapper exit without staying resident
+  SetOutPath "$INSTDIR"
+  Exec '"$INSTDIR\maimai-b50-video-studio.exe"'
 SectionEnd

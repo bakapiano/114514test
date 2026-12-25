@@ -12,7 +12,8 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,6 +64,20 @@ function resolveWindowsBinary(cmdName) {
   throw new Error(`Resolved candidates for "${cmdName}" were empty/0-byte: ${candidates.join(", ")}`);
 }
 
+function resolveFfmpegBinary() {
+  // 1. Explicit env override
+  if (process.env.B50_FFMPEG_PATH && existsSync(process.env.B50_FFMPEG_PATH)) {
+    return { path: realpathSync(process.env.B50_FFMPEG_PATH), source: "env:B50_FFMPEG_PATH" };
+  }
+  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable/standalone size!)
+  const slimCandidate = join(DESKTOP_DIR, ".cache", "ffmpeg-slim-win64.exe");
+  if (existsSync(slimCandidate) && statSync(slimCandidate).size > 1_000_000) {
+    return { path: realpathSync(slimCandidate), source: "desktop/.cache/ffmpeg-slim-win64.exe" };
+  }
+  // 3. System FFmpeg fallback
+  return { path: resolveWindowsBinary("ffmpeg"), source: "system-PATH" };
+}
+
 function dirSizeBytes(dir) {
   let total = 0;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -101,6 +116,27 @@ function findMakeNsis() {
   return null;
 }
 
+function computeStageBuildId() {
+  const hash = createHash("sha256");
+  const keyFiles = [
+    join(STAGE_DIR, "maimai-b50-video-studio.exe"),
+    join(RESOURCES_RUNTIME, "node.exe"),
+    join(RESOURCES_RUNTIME, "ffmpeg.exe"),
+    join(RESOURCES_APP, "server.mjs"),
+    join(RESOURCES_BIN, "render-clip-cli.cjs"),
+    join(RESOURCES_BIN, "render-intro-cli.cjs"),
+    join(RESOURCES_BIN, "merge.cjs"),
+    join(RESOURCES_APP, "editor", "dist", "index.html"),
+  ];
+  for (const f of keyFiles) {
+    if (existsSync(f)) {
+      hash.update(f.slice(STAGE_DIR.length));
+      hash.update(readFileSync(f));
+    }
+  }
+  return `v1.0.0-${hash.digest("hex").slice(0, 10)}`;
+}
+
 function buildStandaloneSfxExe() {
   const makensis = findMakeNsis();
   if (!makensis) {
@@ -108,9 +144,10 @@ function buildStandaloneSfxExe() {
   }
   const nsiScript = join(__dirname, "standalone-sfx.nsi");
   const iconPath = join(DESKTOP_DIR, "src-tauri", "icons", "icon.ico");
+  const buildId = computeStageBuildId();
   rmSync(SFX_EXE_PATH, { force: true });
 
-  log(`Compiling single-file ephemeral .exe via NSIS (LZMA solid): ${SFX_EXE_PATH} ...`);
+  log(`Compiling single-file cached .exe via NSIS (LZMA solid, BUILD_ID=${buildId}): ${SFX_EXE_PATH} ...`);
   log(`  makensis: ${makensis}`);
   const sfxStart = Date.now();
   execFileSync(
@@ -119,6 +156,7 @@ function buildStandaloneSfxExe() {
       "/INPUTCHARSET",
       "UTF8",
       "/V2",
+      `/DBUILD_ID=${buildId}`,
       `/DSTAGE_DIR=${STAGE_DIR}`,
       `/DICON_PATH=${iconPath}`,
       `/DOUT_EXE=${SFX_EXE_PATH}`,
@@ -130,8 +168,8 @@ function buildStandaloneSfxExe() {
     throw new Error(`NSIS finished without producing ${SFX_EXE_PATH}`);
   }
   const sfxBytes = statSync(SFX_EXE_PATH).size;
-  log(`Single-file .exe built in ${((Date.now() - sfxStart) / 1000).toFixed(1)}s (${formatMiB(sfxBytes)}, ${sfxBytes} bytes)`);
-  return sfxBytes;
+  log(`Single-file .exe built in ${((Date.now() - sfxStart) / 1000).toFixed(1)}s (${formatMiB(sfxBytes)}, ${sfxBytes} bytes, BUILD_ID=${buildId})`);
+  return { sfxBytes, buildId };
 }
 
 async function main() {
@@ -201,10 +239,11 @@ async function main() {
   cpSync(realNodeExe, destNodeExe);
   log(`Copied node.exe from ${realNodeExe} (${formatMiB(statSync(destNodeExe).size)})`);
 
-  const realFfmpegExe = resolveWindowsBinary("ffmpeg");
+  const resolvedFfmpeg = resolveFfmpegBinary();
+  const realFfmpegExe = resolvedFfmpeg.path;
   const destFfmpegExe = join(RESOURCES_RUNTIME, "ffmpeg.exe");
   cpSync(realFfmpegExe, destFfmpegExe);
-  log(`Copied ffmpeg.exe from ${realFfmpegExe} (${formatMiB(statSync(destFfmpegExe).size)})`);
+  log(`Copied ffmpeg.exe (${resolvedFfmpeg.source}) from ${realFfmpegExe} (${formatMiB(statSync(destFfmpegExe).size)})`);
 
   const ffmpegBinDir = dirname(realFfmpegExe);
   let dllCount = 0;
@@ -293,17 +332,17 @@ async function main() {
   });
 
   const zipBytes = statSync(ZIP_PATH).size;
-  let sfxBytes = null;
+  let sfxResult = null;
   if (!skipSfx) {
-    sfxBytes = buildStandaloneSfxExe();
+    sfxResult = buildStandaloneSfxExe();
   }
 
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
   log(`DONE in ${elapsedSec}s!`);
   log(`  Portable folder : ${STAGE_DIR} (${formatMiB(unpackedBytes)})`);
   log(`  Portable ZIP    : ${ZIP_PATH} (${formatMiB(zipBytes)}, ${zipBytes} bytes)`);
-  if (sfxBytes !== null) {
-    log(`  Single-File EXE : ${SFX_EXE_PATH} (${formatMiB(sfxBytes)}, ${sfxBytes} bytes)`);
+  if (sfxResult !== null) {
+    log(`  Single-File EXE : ${SFX_EXE_PATH} (${formatMiB(sfxResult.sfxBytes)}, ${sfxResult.sfxBytes} bytes, BUILD_ID=${sfxResult.buildId})`);
   }
 }
 
