@@ -19,6 +19,21 @@
   - 原生支持 `workflow_call`（Reusable Workflow）、`workflow_dispatch`（传 `b50_url`）与 `push data/b50.json`；
   - 自动发布 1080p60 / 720p60 成片 `b50.mp4` 到仓库 **Releases**。
 
+## 本地模式（Local Mode，免 GitHub 本机 GPU/CPU 直出）
+
+克隆仓库并安装依赖后，可直接在本机运行完整工作室（免 GitHub 登录、无 CORS 直连水鱼/落雪/Score Hub、自动探测 NVENC/VideoToolbox/QSV/libx264 硬件编码）：
+
+```bash
+# 生产本地模式（http://127.0.0.1:9075，如缺少 editor/dist 会自动构建）
+npm run local
+npm run local -- --open            # 启动后自动打开浏览器
+npm run local -- --port 9080       # 自定义端口
+
+# 本地开发模式（Vite HMR http://127.0.0.1:5173 + /local-api 代理至 :9075）
+npm run dev:local
+npm run dev:local -- --open
+```
+
 ## 开源致谢
 
 - 谱面渲染引擎与打击音效素材来自 [Lxns-Network/maimai-prober-frontend](https://github.com/Lxns-Network/maimai-prober-frontend)（`@lxns-network/maimai-chart-engine`，MIT License）。

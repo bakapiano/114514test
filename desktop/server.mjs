@@ -82,6 +82,7 @@ function resolveDefaultOutputDir() {
 
 const DEFAULT_OUTPUT_DIR = resolveDefaultOutputDir();
 const READY_FILE = cliArgs["ready-file"] ? resolve(process.cwd(), cliArgs["ready-file"]) : "";
+const SHOULD_OPEN_BROWSER = cliArgs.open === "true";
 const CACHE_DIR = join(PROJECT_ROOT, ".cache");
 const TSX_CLI_PATH = join(PROJECT_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
 
@@ -285,6 +286,7 @@ function setLocalCorsHeaders(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-User-Token, Authorization");
+  res.setHeader("Access-Control-Allow-Private-Network", "true");
 }
 
 function sendJson(res, statusCode, payload) {
@@ -1349,6 +1351,26 @@ function shutdown(signal) {
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
+function openUrlInDefaultBrowser(targetUrl) {
+  try {
+    let child;
+    if (platform() === "win32") {
+      child = spawn("cmd.exe", ["/c", "start", "", targetUrl], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else if (platform() === "darwin") {
+      child = spawn("open", [targetUrl], { detached: true, stdio: "ignore" });
+    } else {
+      child = spawn("xdg-open", [targetUrl], { detached: true, stdio: "ignore" });
+    }
+    child.unref();
+  } catch (err) {
+    console.warn(`[DesktopBridge] Failed to open browser: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function start() {
   // Warm up FFmpeg hardware encoder detection before accepting first render
   const sys = await detectSystemCapabilities();
@@ -1370,6 +1392,7 @@ async function start() {
     pid: process.pid,
     recommendedEncoder: sys.recommendedEncoder,
     encoders: sys.encoders,
+    defaultOutputDir: sys.defaultOutputDir,
   };
 
   if (READY_FILE) {
@@ -1377,10 +1400,19 @@ async function start() {
     await writeFile(READY_FILE, JSON.stringify(readyPayload), "utf8");
   }
 
-  console.log(
-    `[DesktopBridge] maimai B50 Video Studio Desktop ready at ${baseUrl} (encoders: ${sys.encoders.join(", ") || "none"}, recommended: ${sys.recommendedEncoder}, githubRequired: false)`,
-  );
+  console.log("");
+  console.log("================================================================");
+  console.log("  maimai B50 Video Studio — Local Mode (Zero GitHub Dependency)");
+  console.log("================================================================");
+  console.log(`  Local URL   : ${baseUrl}/`);
+  console.log(`  Encoder     : ${sys.recommendedEncoder} (available: ${sys.encoders.join(", ") || "none"})`);
+  console.log(`  Output Dir  : ${sys.defaultOutputDir}`);
+  console.log("================================================================");
   console.log(`B50_DESKTOP_READY ${JSON.stringify(readyPayload)}`);
+
+  if (SHOULD_OPEN_BROWSER) {
+    openUrlInDefaultBrowser(`${baseUrl}/`);
+  }
 }
 
 start().catch((err) => {
