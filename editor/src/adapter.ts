@@ -143,7 +143,7 @@ function createAdapter(config: {
 
   const label =
     config.kind === "desktop"
-      ? "Desktop · 本机渲染"
+      ? "Desktop 本机渲染"
       : config.kind === "web-gh-pages"
         ? "GitHub Pages"
         : "b50.bakapiano.com";

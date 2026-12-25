@@ -252,7 +252,7 @@ export function StagePreview({
         setChart(parsed);
         setDensity(computeDensityProfile(parsed, 1.0, musicOffsetMsRef.current));
         preparedEventsRef.current = prepareAudioEvents(parsed.notes);
-        setStatusText(`${parsed.notes.length} notes · BPM ${parsed.bpm}`);
+        setStatusText(`${parsed.notes.length} notes / BPM ${parsed.bpm}`);
       } catch (err) {
         setChart(null);
         setDensity(null);
@@ -901,7 +901,7 @@ export function StagePreview({
       cleanup();
       setRecordPct(100);
       setRecordNotice(
-        `试看片段已导出 (${(outBlob.size / 1048576).toFixed(1)} MB · .${mimeChoice.ext})`,
+        `试看片段已导出 (${(outBlob.size / 1048576).toFixed(1)} MB, .${mimeChoice.ext})`,
       );
       window.setTimeout(() => setRecordNotice(""), 5000);
     } catch (err) {
@@ -1102,14 +1102,14 @@ export function StagePreview({
 
           {!compact && (
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>Web Audio 硬件时钟同步 · 拖动蓝色区间即时定位，切换皮肤不断音</span>
+              <span>Web Audio 硬件时钟同步 / 拖动蓝色区间即时定位，切换皮肤不断音</span>
               <span>
                 {dragStartSec !== null
                   ? `拖动中 ${dragStartSec.toFixed(1)}s`
                   : activeEntry.clipStartSec !== undefined
                     ? "手动选段"
                     : "自动高潮推荐"}
-                {leadInInfo ? ` · ${leadInInfo}` : ""}
+                {leadInInfo ? ` / ${leadInInfo}` : ""}
               </span>
             </div>
           )}

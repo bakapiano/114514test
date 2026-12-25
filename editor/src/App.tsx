@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
   Check,
   Cpu,
   Download,
   Eye,
   EyeOff,
   FileArchive,
+  GripVertical,
   ListMusic,
   Moon,
   Package,
@@ -118,6 +117,74 @@ function useIsMobileViewport(): boolean {
   return isMobile;
 }
 
+const BADGE_ASSET_BASE = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/scorehub-card/assets/badges`;
+
+function getRankBadgeKey(achievement: number): string {
+  if (achievement >= 1005000) return "SSSP";
+  if (achievement >= 1000000) return "SSS";
+  if (achievement >= 995000) return "SSP";
+  if (achievement >= 990000) return "SS";
+  if (achievement >= 980000) return "SP";
+  if (achievement >= 970000) return "S";
+  if (achievement >= 940000) return "AAA";
+  if (achievement >= 900000) return "AA";
+  if (achievement >= 800000) return "A";
+  if (achievement >= 750000) return "BBB";
+  if (achievement >= 700000) return "BB";
+  if (achievement >= 600000) return "B";
+  if (achievement >= 500000) return "C";
+  return "D";
+}
+
+function getFcBadgeKey(fc?: string | null): string | null {
+  switch ((fc ?? "").toLowerCase()) {
+    case "app":
+      return "APP";
+    case "ap":
+      return "AP";
+    case "fcp":
+      return "FCP";
+    case "fc":
+      return "FC";
+    default:
+      return null;
+  }
+}
+
+function getFsBadgeKey(fs?: string | null): string | null {
+  switch ((fs ?? "").toLowerCase()) {
+    case "fsdp":
+    case "fdxp":
+      return "FDXP";
+    case "fsd":
+    case "fdx":
+      return "FDX";
+    case "fsp":
+      return "FSP";
+    case "fs":
+      return "FS";
+    default:
+      return null;
+  }
+}
+
+function getDifficultyBadgeClass(chartIndex: number): string {
+  switch (chartIndex) {
+    case 0:
+      return "bg-emerald-600 text-white";
+    case 1:
+      return "bg-amber-500 text-zinc-950";
+    case 2:
+      return "bg-rose-600 text-white";
+    case 3:
+      return "bg-purple-600 text-white";
+    case 4:
+      return "bg-purple-200 text-purple-950 border border-purple-400/60";
+    default:
+      return "bg-secondary text-foreground";
+  }
+}
+
 export default function App() {
   const isMobile = useIsMobileViewport();
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => {
@@ -156,6 +223,13 @@ export default function App() {
   const [skinDragging, setSkinDragging] = useState(false);
   const [skinVersion, setSkinVersion] = useState(0);
   const customSkinCleanupRef = useRef<(() => void) | null>(null);
+
+  // Playlist drag-and-drop reorder state
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dragOverState, setDragOverState] = useState<{
+    key: string;
+    position: "before" | "after";
+  } | null>(null);
 
   // Sync Dark / Light theme class on <html>
   useEffect(() => {
@@ -279,7 +353,7 @@ export default function App() {
     if (!data) return;
     try {
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(data));
-      setSaveStatus(`已保存 · ${new Date().toLocaleTimeString()}`);
+      setSaveStatus(`已保存 ${new Date().toLocaleTimeString()}`);
     } catch {
       setSaveStatus("存储空间不足");
     }
@@ -331,17 +405,39 @@ export default function App() {
     });
   };
 
-  const moveEntryRank = (target: B50Entry, delta: -1 | 1) => {
+  const reorderEntryInSection = (
+    sourceKey: string,
+    targetKey: string,
+    position: "before" | "after",
+  ) => {
+    if (sourceKey === targetKey) return;
     setData((prev) => {
       if (!prev) return prev;
-      const list = [...prev[target.section]].sort((a, b) => a.rank - b.rank);
-      const idx = list.findIndex((i) => entryKey(i) === entryKey(target));
-      const swapIdx = idx + delta;
-      if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return prev;
-      const tmpRank = list[idx].rank;
-      list[idx] = { ...list[idx], rank: list[swapIdx].rank };
-      list[swapIdx] = { ...list[swapIdx], rank: tmpRank };
-      return { ...prev, [target.section]: list.sort((a, b) => a.rank - b.rank) };
+      const source =
+        prev.b35.find((item) => entryKey(item) === sourceKey) ??
+        prev.b15.find((item) => entryKey(item) === sourceKey);
+      const target =
+        prev.b35.find((item) => entryKey(item) === targetKey) ??
+        prev.b15.find((item) => entryKey(item) === targetKey);
+      if (!source || !target || source.section !== target.section) return prev;
+
+      // Visual playlist displays descending rank (#35 -> #1, #15 -> #1)
+      const visualList = [...prev[source.section]].sort((a, b) => b.rank - a.rank);
+      const fromIdx = visualList.findIndex((item) => entryKey(item) === sourceKey);
+      if (fromIdx < 0) return prev;
+      const [moved] = visualList.splice(fromIdx, 1);
+
+      const toIdx = visualList.findIndex((item) => entryKey(item) === targetKey);
+      if (toIdx < 0) return prev;
+      const insertIdx = position === "after" ? toIdx + 1 : toIdx;
+      visualList.splice(insertIdx, 0, moved);
+
+      const total = visualList.length;
+      const renumbered = visualList
+        .map((item, idx) => ({ ...item, rank: total - idx }))
+        .sort((a, b) => a.rank - b.rank);
+
+      return { ...prev, [source.section]: renumbered };
     });
   };
 
@@ -462,7 +558,7 @@ export default function App() {
             <TabsTrigger value="all">全部({allEntriesInOrder.length})</TabsTrigger>
             <TabsTrigger value="b35">B35({data.b35.length})</TabsTrigger>
             <TabsTrigger value="b15">B15({data.b15.length})</TabsTrigger>
-            <TabsTrigger value="oped">OP·ED</TabsTrigger>
+            <TabsTrigger value="oped">OP / ED</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -483,8 +579,12 @@ export default function App() {
               }}
             >
               <div className="text-xs font-semibold">默认开场总览卡片</div>
-              <div className="mt-0.5 text-[11px] text-muted-foreground">
-                50 曲绘墙 · {data.user.displayName} · Rating {data.user.rating}
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span>50 曲绘墙</span>
+                <span>{data.user.displayName}</span>
+                <span className="font-mono font-semibold text-amber-500">
+                  Rating {data.user.rating}
+                </span>
               </div>
             </button>
             {(data.opSlides ?? []).map((s, i) => (
@@ -501,7 +601,12 @@ export default function App() {
                   setRightTab("oped");
                 }}
               >
-                <div className="text-xs font-semibold">OP #{i + 1} · {s.title || "未命名"}</div>
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                    OP #{i + 1}
+                  </Badge>
+                  <span className="truncate">{s.title || "未命名"}</span>
+                </div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">{s.durationSec}s</div>
               </button>
             ))}
@@ -519,7 +624,12 @@ export default function App() {
                   setRightTab("oped");
                 }}
               >
-                <div className="text-xs font-semibold">ED #{i + 1} · {s.title || "未命名"}</div>
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                    ED #{i + 1}
+                  </Badge>
+                  <span className="truncate">{s.title || "未命名"}</span>
+                </div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">{s.durationSec}s</div>
               </button>
             ))}
@@ -528,11 +638,68 @@ export default function App() {
           filteredList.map((entry) => {
             const k = entryKey(entry);
             const isSelected = !previewSlideTarget && activeEntry && entryKey(activeEntry) === k;
+            const rankBadge = getRankBadgeKey(entry.achievement);
+            const fcBadge = getFcBadgeKey(entry.fc);
+            const fsBadge = getFsBadgeKey(entry.fs);
+            const isSyncOnly = (entry.fs ?? "").toLowerCase() === "sync";
+            const isDraggingThis = draggingKey === k;
+            const dropPos = dragOverState?.key === k ? dragOverState.position : null;
+            const draggingEntry = draggingKey
+              ? allEntriesInOrder.find((item) => entryKey(item) === draggingKey) ?? null
+              : null;
+            const canDropHere = Boolean(draggingEntry && draggingEntry.section === entry.section);
+
             return (
               <div
                 key={k}
+                draggable
+                data-testid={`song-item-${k}`}
+                data-song-key={k}
+                data-section={entry.section}
+                data-rank={entry.rank}
                 role="button"
                 tabIndex={0}
+                onDragStart={(e) => {
+                  setDraggingKey(k);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", k);
+                }}
+                onDragOver={(e) => {
+                  if (!canDropHere || draggingKey === k) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const pos: "before" | "after" =
+                    e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                  if (dragOverState?.key !== k || dragOverState.position !== pos) {
+                    setDragOverState({ key: k, position: pos });
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverState?.key === k) {
+                    setDragOverState(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const srcKey = draggingKey || e.dataTransfer.getData("text/plain");
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const pos: "before" | "after" =
+                    dragOverState?.key === k
+                      ? dragOverState.position
+                      : e.clientY - rect.top < rect.height / 2
+                        ? "before"
+                        : "after";
+                  if (srcKey && srcKey !== k) {
+                    reorderEntryInSection(srcKey, k, pos);
+                  }
+                  setDraggingKey(null);
+                  setDragOverState(null);
+                }}
+                onDragEnd={() => {
+                  setDraggingKey(null);
+                  setDragOverState(null);
+                }}
                 onClick={() => {
                   setPreviewSlideTarget(null);
                   setSelectedKey(k);
@@ -545,15 +712,29 @@ export default function App() {
                     onPickSong?.();
                   }
                 }}
-                className={`group flex items-center gap-2.5 rounded-lg border px-2 py-1.5 transition-colors cursor-pointer ${
+                className={`group relative flex items-center gap-1.5 rounded-lg border px-1.5 py-1.5 transition-colors cursor-pointer select-none ${
                   isSelected
                     ? "border-[var(--border-strong)] bg-accent"
                     : "border-transparent hover:bg-secondary"
-                } ${entry.hidden ? "opacity-45" : ""}`}
+                } ${entry.hidden ? "opacity-45" : ""} ${isDraggingThis ? "opacity-40 scale-[0.99]" : ""}`}
               >
+                {dropPos === "before" && (
+                  <div className="pointer-events-none absolute -top-0.5 left-1.5 right-1.5 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
+                )}
+                {dropPos === "after" && (
+                  <div className="pointer-events-none absolute -bottom-0.5 left-1.5 right-1.5 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
+                )}
+                <span
+                  className="shrink-0 text-muted-foreground/45 group-hover:text-muted-foreground cursor-grab active:cursor-grabbing"
+                  title="拖拽调整同区播放顺序"
+                  aria-hidden="true"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </span>
                 <img
                   className="h-9 w-9 shrink-0 rounded-md bg-secondary object-cover"
                   loading="lazy"
+                  draggable={false}
                   src={adapter.getCoverUrl(entry.lxnsMusicId)}
                   alt=""
                   onError={(e) => {
@@ -568,54 +749,80 @@ export default function App() {
                     }
                   }}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-semibold text-foreground">{entry.title}</div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span
-                      className={`font-semibold ${
-                        entry.section === "b15" ? "text-sky-500" : "text-pink-500"
-                      }`}
-                    >
-                      {entry.section.toUpperCase()} #{entry.rank}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="truncate text-xs font-semibold text-foreground leading-tight">
+                      {entry.title}
                     </span>
-                    <span>·</span>
-                    <span className="font-mono">{entry.detailLevel.toFixed(1)}</span>
-                    <span>·</span>
-                    <span className="font-mono">{entry.rating}</span>
                     {entry.comment?.trim() && (
-                      <Badge variant="secondary" className="px-1 py-0 text-[9px]">
+                      <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[9px] leading-3.5">
                         评语
                       </Badge>
                     )}
                   </div>
+                  <div className="flex items-center gap-1 flex-nowrap overflow-hidden">
+                    <span
+                      className={`inline-flex shrink-0 items-center rounded px-1 py-0 text-[10px] font-semibold leading-4 border ${
+                        entry.section === "b15"
+                          ? "border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                          : "border-pink-500/35 bg-pink-500/15 text-pink-600 dark:text-pink-400"
+                      }`}
+                    >
+                      {entry.section.toUpperCase()} #{entry.rank}
+                    </span>
+                    <span
+                      className={`inline-flex shrink-0 items-center rounded px-1 py-0 text-[10px] font-mono font-bold leading-4 ${getDifficultyBadgeClass(
+                        entry.chartIndex,
+                      )}`}
+                    >
+                      {entry.detailLevel.toFixed(1)}
+                    </span>
+                    <span className="inline-flex shrink-0 items-center rounded border border-amber-500/35 bg-amber-500/15 px-1 py-0 text-[10px] font-mono font-semibold leading-4 text-amber-600 dark:text-amber-400">
+                      {entry.rating}
+                    </span>
+                    <img
+                      src={`${BADGE_ASSET_BASE}/${rankBadge}.png`}
+                      alt={rankBadge}
+                      data-testid="badge-rank"
+                      draggable={false}
+                      className="h-[15px] w-auto shrink-0 object-contain"
+                    />
+                    {fcBadge && (
+                      <img
+                        src={`${BADGE_ASSET_BASE}/${fcBadge}.png`}
+                        alt={fcBadge}
+                        data-testid="badge-fc"
+                        draggable={false}
+                        className="h-[15px] w-auto shrink-0 object-contain"
+                      />
+                    )}
+                    {fsBadge && (
+                      <img
+                        src={`${BADGE_ASSET_BASE}/${fsBadge}.png`}
+                        alt={fsBadge}
+                        data-testid="badge-fs"
+                        draggable={false}
+                        className="h-[15px] w-auto shrink-0 object-contain"
+                      />
+                    )}
+                    {isSyncOnly && (
+                      <span className="inline-flex shrink-0 items-center rounded border border-sky-500/35 bg-sky-500/15 px-1 py-0 text-[9px] font-semibold leading-3.5 text-sky-500">
+                        SYNC
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div
-                  className="flex flex-col gap-0.5 opacity-60 group-hover:opacity-100"
+                  className="shrink-0 opacity-60 group-hover:opacity-100"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
-                    className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
-                    title="提高排名顺序"
-                    onClick={() => moveEntryRank(entry, 1)}
-                  >
-                    <ArrowUp className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
+                    className="rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
                     title={entry.hidden ? "在视频中显示" : "在视频中隐藏此曲"}
                     onClick={() => updateEntry(entry, { hidden: !entry.hidden })}
                   >
-                    {entry.hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
-                    title="降低排名顺序"
-                    onClick={() => moveEntryRank(entry, -1)}
-                  >
-                    <ArrowDown className="h-3 w-3" />
+                    {entry.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
                 </div>
               </div>
@@ -629,11 +836,48 @@ export default function App() {
   const renderSongInspector = () =>
     activeEntry ? (
       <div className="space-y-3.5">
-        <div className="rounded-lg border border-border bg-secondary p-3">
+        <div className="rounded-lg border border-border bg-secondary p-3 space-y-1.5">
           <div className="truncate text-xs font-semibold text-foreground">{activeEntry.title}</div>
-          <div className="mt-0.5 text-[11px] text-muted-foreground">
-            {activeEntry.section.toUpperCase()} #{activeEntry.rank} · {activeEntry.score} · Rating{" "}
-            {activeEntry.rating}
+          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+            <span
+              className={`inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold leading-4 border ${
+                activeEntry.section === "b15"
+                  ? "border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                  : "border-pink-500/35 bg-pink-500/15 text-pink-600 dark:text-pink-400"
+              }`}
+            >
+              {activeEntry.section.toUpperCase()} #{activeEntry.rank}
+            </span>
+            <span
+              className={`inline-flex items-center rounded px-1 py-0 text-[10px] font-mono font-bold leading-4 ${getDifficultyBadgeClass(
+                activeEntry.chartIndex,
+              )}`}
+            >
+              {activeEntry.detailLevel.toFixed(1)}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-foreground">{activeEntry.score}</span>
+            <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/15 px-1 py-0 text-[10px] font-mono font-semibold leading-4 text-amber-600 dark:text-amber-400">
+              {activeEntry.rating}
+            </span>
+            <img
+              src={`${BADGE_ASSET_BASE}/${getRankBadgeKey(activeEntry.achievement)}.png`}
+              alt={getRankBadgeKey(activeEntry.achievement)}
+              className="h-[15px] w-auto shrink-0 object-contain"
+            />
+            {getFcBadgeKey(activeEntry.fc) && (
+              <img
+                src={`${BADGE_ASSET_BASE}/${getFcBadgeKey(activeEntry.fc)}.png`}
+                alt={getFcBadgeKey(activeEntry.fc) ?? ""}
+                className="h-[15px] w-auto shrink-0 object-contain"
+              />
+            )}
+            {getFsBadgeKey(activeEntry.fs) && (
+              <img
+                src={`${BADGE_ASSET_BASE}/${getFsBadgeKey(activeEntry.fs)}.png`}
+                alt={getFsBadgeKey(activeEntry.fs) ?? ""}
+                className="h-[15px] w-auto shrink-0 object-contain"
+              />
+            )}
           </div>
         </div>
 
@@ -802,7 +1046,7 @@ export default function App() {
               </Button>
             </div>
             <div className="text-[11px] text-muted-foreground">
-              {customSkin.sourceLabel} · 已热加载 {customSkin.loadedAssetCount} 项素材
+              {customSkin.sourceLabel} / 已热加载 {customSkin.loadedAssetCount} 项素材
               {customSkin.loadedFonts.length > 0 ? `（含 ${customSkin.loadedFonts.length} 份字体）` : ""}
             </div>
           </div>
@@ -829,7 +1073,7 @@ export default function App() {
           <FileArchive className="h-5 w-5 text-muted-foreground" />
           <div className="text-xs font-medium text-foreground">拖入 .zip 皮肤包，或点击选择</div>
           <div className="text-[11px] text-muted-foreground">
-            本地 JSZip 解压 · 60fps 实时预览 · 支持自定义字体与贴图
+            本地 JSZip 解压 / 60fps 实时预览 / 支持自定义字体与贴图
           </div>
           <input
             type="file"
@@ -1282,14 +1526,18 @@ export default function App() {
             </Badge>
           </div>
           <span className="hidden md:inline-block h-4 w-px bg-[var(--border-strong)]" />
-          <div className="hidden md:flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+          <div className="hidden md:flex items-center gap-2 truncate text-xs text-muted-foreground">
             <strong className="text-foreground">{data.user.displayName}</strong>
-            <span>·</span>
-            <span className="font-mono font-semibold text-amber-500">
+            <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
               Rating {data.user.rating}
             </span>
-            <span className="hidden xl:inline">
-              (B35 {data.user.b35Sum} + B15 {data.user.b15Sum} · {playbackItems.length} 首)
+            <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px]">
+              <span>
+                B35 {data.user.b35Sum} + B15 {data.user.b15Sum}
+              </span>
+              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-mono">
+                {playbackItems.length} 首
+              </Badge>
             </span>
           </div>
           <Badge variant="secondary" className="hidden sm:inline-flex md:hidden font-mono">
@@ -1366,7 +1614,7 @@ export default function App() {
       {!isMobile ? (
         <div className="flex flex-1 min-h-0">
           {/* Left Track List */}
-          <aside className="w-[296px] shrink-0 border-r border-border bg-card flex flex-col min-h-0">
+          <aside className="w-[332px] shrink-0 border-r border-border bg-card flex flex-col min-h-0">
             {renderTrackList()}
           </aside>
 
@@ -1385,7 +1633,7 @@ export default function App() {
                     皮肤
                   </TabsTrigger>
                   <TabsTrigger value="oped" data-testid="inspector-tab-oped">
-                    OP·ED
+                    OP / ED
                   </TabsTrigger>
                   <TabsTrigger value="engine" data-testid="inspector-tab-engine">
                     规格
@@ -1427,7 +1675,7 @@ export default function App() {
                 ["list", "曲单", ListMusic],
                 ["song", "单曲", SlidersHorizontal],
                 ["skin", "皮肤", Palette],
-                ["more", "OP·规格", Cpu],
+                ["more", "OP / 规格", Cpu],
               ] as const
             ).map(([id, label, Icon]) => {
               const active = mobileTab === id;

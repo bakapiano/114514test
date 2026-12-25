@@ -408,7 +408,7 @@ export function ExportModal({
             {isDesktop && (
               <TabsContent value="local" className="space-y-3.5">
                 <div className="rounded-lg border border-border bg-secondary px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                  <strong className="text-foreground">零 GitHub 依赖 · 本机 GPU/CPU 直出：</strong>
+                  <strong className="text-foreground">零 GitHub 依赖 / 本机 GPU/CPU 直出：</strong>
                   直接调用本机 FFmpeg 与硬件编码器生成完整 <code className="font-mono text-foreground">b50.mp4</code>，不上传个人数据。
                   {customSkinZip && (
                     <div className="mt-1.5 text-sky-400">
@@ -421,7 +421,7 @@ export function ExportModal({
                   <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-[11px]">
                     <span className="flex items-center gap-1.5 text-muted-foreground">
                       <Cpu className="h-3.5 w-3.5 text-foreground" />
-                      {desktopStatus.platform}/{desktopStatus.arch} · {desktopStatus.cpuCores} 核 · FFmpeg{" "}
+                      {desktopStatus.platform}/{desktopStatus.arch} / {desktopStatus.cpuCores} 核 / FFmpeg{" "}
                       {desktopStatus.ffmpegAvailable ? desktopStatus.ffmpegVersion || "就绪" : "未检测到"}
                     </span>
                     <span className="font-semibold text-emerald-500">
@@ -490,12 +490,14 @@ export function ExportModal({
                         style={{ width: `${Math.max(0, Math.min(100, localJob.percent))}%` }}
                       />
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {localJob.currentTask}
-                      {localJob.elapsedSec != null ? ` · 已耗时 ${localJob.elapsedSec.toFixed(1)}s` : ""}
-                      {localJob.outputSizeBytes
-                        ? ` · ${(localJob.outputSizeBytes / 1048576).toFixed(1)} MB`
-                        : ""}
+                    <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                      <span>{localJob.currentTask}</span>
+                      {localJob.elapsedSec != null && (
+                        <span>已耗时 {localJob.elapsedSec.toFixed(1)}s</span>
+                      )}
+                      {localJob.outputSizeBytes && (
+                        <span>{(localJob.outputSizeBytes / 1048576).toFixed(1)} MB</span>
+                      )}
                     </div>
                     {localJob.logs && localJob.logs.length > 0 && (
                       <pre className="max-h-28 overflow-y-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-all">
@@ -687,8 +689,9 @@ export function ExportModal({
                       rel="noreferrer"
                       className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs text-foreground hover:bg-accent"
                     >
-                      <span>
-                        Run #{r.id} · <strong>{r.conclusion || r.status}</strong>
+                      <span className="flex items-center gap-2">
+                        <span className="font-mono">Run #{r.id}</span>
+                        <strong>{r.conclusion || r.status}</strong>
                       </span>
                       <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
                     </a>

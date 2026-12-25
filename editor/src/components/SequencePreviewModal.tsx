@@ -165,7 +165,7 @@ export function SequencePreviewModal({
         list.push({
           id: `op_${i}`,
           kind: "op-slide",
-          label: `OP #${i + 1} · ${slide.title || "片头"}`,
+          label: `OP #${i + 1} ${slide.title || "片头"}`,
           subLabel: "片头幻灯片",
           slide,
           slideKind: "op",
@@ -177,7 +177,7 @@ export function SequencePreviewModal({
       list.push({
         id: "op_default",
         kind: "op-default",
-        label: `OP · ${data.user.displayName} B50 总览`,
+        label: `OP ${data.user.displayName} B50 总览`,
         subLabel: "开场 50 曲绘墙",
         slide: null,
         slideKind: "op",
@@ -195,8 +195,8 @@ export function SequencePreviewModal({
       list.push({
         id: `song_${p.orderIndex}_${p.entry.musicId}_${p.entry.chartIndex}`,
         kind: "song",
-        label: `${p.entry.section.toUpperCase()} #${p.entry.rank} · ${p.entry.title}`,
-        subLabel: `${p.entry.score} · Rating ${p.entry.rating}`,
+        label: `${p.entry.section.toUpperCase()} #${p.entry.rank} ${p.entry.title}`,
+        subLabel: `${p.entry.score} / Rating ${p.entry.rating}`,
         entry: p.entry,
         orderIndex: p.orderIndex,
         totalSongs: playback.length,
@@ -210,7 +210,7 @@ export function SequencePreviewModal({
       list.push({
         id: `ed_${i}`,
         kind: "ed-slide",
-        label: `ED #${i + 1} · ${slide.title || "片尾"}`,
+        label: `ED #${i + 1} ${slide.title || "片尾"}`,
         subLabel: "片尾幻灯片",
         slide,
         slideKind: "ed",
@@ -818,7 +818,7 @@ export function SequencePreviewModal({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-zinc-900 px-2 py-0.5 text-[11px] font-semibold text-zinc-200">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            成片预览 · 1080p60
+            成片预览 1080p60
           </span>
           <strong
             className="max-w-[340px] truncate text-sm font-semibold text-white"
@@ -943,12 +943,18 @@ export function SequencePreviewModal({
           </div>
 
           <div
-            className="rounded-md bg-zinc-950 border border-white/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 tabular-nums"
+            className="flex items-center gap-2.5 rounded-md bg-zinc-950 border border-white/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 tabular-nums"
             data-testid="seq-readout"
           >
-            {safeIndex + 1} / {items.length} · 本段 {itemOffsetSec.toFixed(1)}s /{" "}
-            {currentDurSec.toFixed(1)}s · 总计 {formatClock(globalElapsedSec)} /{" "}
-            {formatClock(totalDurationSec)}
+            <span>
+              {safeIndex + 1} / {items.length}
+            </span>
+            <span>
+              本段 {itemOffsetSec.toFixed(1)}s / {currentDurSec.toFixed(1)}s
+            </span>
+            <span>
+              总计 {formatClock(globalElapsedSec)} / {formatClock(totalDurationSec)}
+            </span>
           </div>
         </div>
 
@@ -1009,7 +1015,7 @@ export function SequencePreviewModal({
             </span>
           </span>
           <span className="hidden sm:inline">
-            Web Audio 硬件时钟同步 · 点击任意分段秒跳 · Space 暂停/播放 · ←/→ 切歌
+            Web Audio 硬件时钟同步 / 点击任意分段秒跳 / Space 暂停播放 / ← → 切歌
           </span>
         </div>
       </div>
