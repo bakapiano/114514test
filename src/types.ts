@@ -2,7 +2,7 @@ import type { SkinSource } from "./skin-types";
 
 export type { SkinSource };
 export type MirrorModeOption = "none" | "horizontal" | "vertical" | "rotate180";
-export type ThemePresetId = "maigen-prism" | "dark-neon" | "frost-glass" | "arcade-prism";
+export type ThemePresetId = "maigen-prism" | "scorehub-card" | "maigen-circle";
 
 export interface B50User {
   friendCode?: string;
@@ -116,7 +116,7 @@ export const DEFAULT_SETTINGS: B50RenderSettings = {
 };
 
 export const DEFAULT_THEME: B50ThemeConfig = {
-  preset: "dark-neon",
+  preset: "maigen-prism",
   accentColor: "",
   showDxScore: true,
   showCharter: true,

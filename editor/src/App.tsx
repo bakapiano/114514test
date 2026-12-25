@@ -49,6 +49,7 @@ import {
   generateSkinTemplateZip,
   loadBuiltinSkinBundle,
   loadSkinZipFromBlob,
+  resolveBuiltinSkinId,
   type LoadedBrowserSkin,
 } from "./skin-pack";
 
@@ -332,10 +333,10 @@ export default function App() {
     }
   };
 
-  // Hydrate built-in skin static assets (maigen-prism PNG/sprites, arcade-prism overlays, etc.)
+  // Hydrate built-in skin static assets (maigen-prism, scorehub-card, maigen-circle)
   const activeBuiltinSkinId = customSkin
     ? null
-    : data?.skin?.id || data?.theme?.preset || "maigen-prism";
+    : resolveBuiltinSkinId(data?.skin?.id || data?.theme?.preset);
 
   useEffect(() => {
     if (!activeBuiltinSkinId) return;
@@ -360,7 +361,7 @@ export default function App() {
 
   const theme = { ...DEFAULT_THEME, ...(data.theme ?? {}) };
   const settings = { ...DEFAULT_SETTINGS, ...data.settings };
-  const activeSkinId = customSkin ? customSkin.manifest.id : data.skin?.id || theme.preset;
+  const activeSkinId = customSkin ? customSkin.manifest.id : resolveBuiltinSkinId(data.skin?.id || theme.preset);
   const activeSkinManifest =
     customSkin?.manifest ??
     (builtinBundle?.id === activeSkinId ? builtinBundle.manifest : getBuiltinSkinManifest(activeSkinId));
@@ -884,18 +885,36 @@ export default function App() {
                       [
                         {
                           id: "maigen-prism",
-                          name: "mai-gen PRiSM (经典 B50)",
-                          badge: "推荐",
+                          name: "mai-gen PRiSM",
+                          subtitle: "经典 B50 机台风",
+                          badge: "默认",
                           colors: ["#9ad6ff", "#ff87a3", "#fbbf24"],
                         },
-                        { id: "dark-neon", name: "暗黑霓虹 Dark Neon", colors: ["#0b1020", "#38bdf8", "#f472b6"] },
-                        { id: "frost-glass", name: "冰川磨砂 Frost Glass", colors: ["#1c2e4a", "#7dd3fc", "#c4b5fd"] },
-                        { id: "arcade-prism", name: "街机棱镜 Arcade PRiSM", colors: ["#1a0b2e", "#22d3ee", "#fb7185"] },
-                      ] as Array<{ id: ThemePresetId; name: string; badge?: string; colors: string[] }>
+                        {
+                          id: "scorehub-card",
+                          name: "Score Hub B50 卡片",
+                          subtitle: "姓名框 + 成绩卡 1:1 复刻",
+                          badge: "1:1",
+                          colors: ["#7c81ff", "#c1f7e1", "#ec4899"],
+                        },
+                        {
+                          id: "maigen-circle",
+                          name: "mai-gen CiRCLE",
+                          subtitle: "CiRCLE 2026 主题",
+                          badge: "NEW",
+                          colors: ["#ff66b2", "#a3e635", "#38bdf8"],
+                        },
+                      ] as Array<{
+                        id: ThemePresetId;
+                        name: string;
+                        subtitle: string;
+                        badge?: string;
+                        colors: string[];
+                      }>
                     ).map((preset) => (
                       <div
                         key={preset.id}
-                        className={`theme-card ${!customSkin && (data.skin?.id || theme.preset) === preset.id ? "active" : ""}`}
+                        className={`theme-card ${!customSkin && activeSkinId === preset.id ? "active" : ""}`}
                         onClick={() => {
                           clearCustomSkin();
                           setData({
@@ -905,9 +924,14 @@ export default function App() {
                           });
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <strong>{preset.name}</strong>
-                          {preset.badge && <span className="tag tag-b15">{preset.badge}</span>}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <strong>{preset.name}</strong>
+                            {preset.badge && <span className="tag tag-b15">{preset.badge}</span>}
+                          </div>
+                          <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 2 }}>
+                            {preset.subtitle}
+                          </div>
                         </div>
                         <div className="swatch-row">
                           {preset.colors.map((c) => (

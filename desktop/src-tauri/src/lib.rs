@@ -31,6 +31,33 @@ struct BridgeState {
     ready_file: Mutex<Option<PathBuf>>,
 }
 
+#[cfg(target_os = "windows")]
+fn show_native_warning(title: &str, message: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let w_title = to_wide(title);
+    let w_msg = to_wide(message);
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONWARNING: u32 = 0x0000_0030;
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), w_msg.as_ptr(), w_title.as_ptr(), MB_OK | MB_ICONWARNING);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_native_warning(title: &str, message: &str) {
+    eprintln!("[{title}] {message}");
+}
+
 fn desktop_log_path() -> PathBuf {
     std::env::temp_dir().join("maimai-b50-studio-desktop.log")
 }
@@ -53,6 +80,46 @@ fn log_line(msg: &str) {
     {
         let _ = writeln!(f, "{line}");
     }
+}
+
+fn is_inside_zip_preview_temp(exe_path: &Path) -> bool {
+    let lower = exe_path.to_string_lossy().to_lowercase();
+    let in_temp = lower.contains("\\temp\\");
+    if !in_temp {
+        return false;
+    }
+    lower.contains(".zip\\")
+        || lower.contains("\\temp\\temp")
+        || lower.contains("\\rar$")
+        || lower.contains("\\7zo")
+        || lower.contains("\\wz")
+}
+
+fn is_installed_app_dir(exe_dir: &Path) -> bool {
+    if exe_dir.join("Uninstall.exe").is_file() {
+        return true;
+    }
+    let lower = exe_dir.to_string_lossy().to_lowercase();
+    lower.contains("\\programs\\") || lower.contains("\\program files")
+}
+
+fn resolve_portable_default_out_dir(exe_dir: &Path) -> PathBuf {
+    if let Ok(env_out) = std::env::var("B50_DEFAULT_OUT_DIR") {
+        let trimmed = env_out.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if is_installed_app_dir(exe_dir) {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile)
+                    .join("Videos")
+                    .join("maimai-b50-video-studio");
+            }
+        }
+    }
+    exe_dir.join("output")
 }
 
 fn is_project_root(dir: &Path) -> bool {
@@ -94,7 +161,7 @@ fn search_ancestors_for_root(start: &Path, max_depth: usize) -> Option<PathBuf> 
 }
 
 fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
-    // 0. PORTABLE-FIRST: check self-contained layout next to the running .exe
+    // 0. PORTABLE / INSTALLED BUNDLE FIRST:
     //    <exe_dir>\resources\runtime\node.exe + <exe_dir>\resources\app\server.mjs
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -114,11 +181,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
                 } else {
                     None
                 };
-                let default_out_dir = std::env::var("B50_DEFAULT_OUT_DIR")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| exe_dir.join("output"));
+                let default_out_dir = resolve_portable_default_out_dir(exe_dir);
                 return BridgePaths {
                     is_portable: true,
                     node_bin: Some(portable_node),
@@ -127,8 +190,25 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
                     project_root: portable_app,
                     editor_dist,
                     default_out_dir: Some(default_out_dir),
-                    resolution_source: "portable_bundle",
+                    resolution_source: if is_installed_app_dir(exe_dir) {
+                        "installed_bundle"
+                    } else {
+                        "portable_bundle"
+                    },
                 };
+            }
+
+            // Friendly guard if user double-clicked directly inside an unextracted .zip preview
+            if is_inside_zip_preview_temp(&exe_path) {
+                log_line(&format!(
+                    "Detected unextracted ZIP preview launch at {} (missing sibling resources/runtime/node.exe)",
+                    exe_path.display()
+                ));
+                show_native_warning(
+                    "maimai B50 Video Studio — 请先解压压缩包",
+                    "检测到您正在压缩包内直接双击预览运行本程序。\n\n请先右键点击 .zip 压缩包选择「全部解压缩」，然后进入解压后的完整文件夹，再双击运行 maimai-b50-video-studio.exe！",
+                );
+                std::process::exit(0);
             }
         }
     }
@@ -165,7 +245,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
         }
     }
 
-    // 5. Bundled resource fallback (installed app with bundled server.mjs)
+    // 5. Bundled resource fallback
     if let Ok(resource_dir) = app.path().resource_dir() {
         for candidate in [
             resource_dir.join("server.mjs"),
@@ -308,7 +388,7 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
 
     if !paths.server_script.is_file() {
         return Err(format!(
-            "desktop/server.mjs not found at {} (use the full portable folder or set B50_STUDIO_ROOT)",
+            "未找到内置运行目录 resources/runtime/node.exe 与 resources/app/server.mjs（检查路径：{}）。请先完整解压便携版 .zip，切勿单独移动 exe 文件。",
             paths.server_script.display()
         ));
     }
@@ -374,7 +454,7 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
 
     let mut child = cmd.spawn().map_err(|e| {
         format!(
-            "Failed to spawn local Node bridge (`{}`): {e}. Ensure the portable resources/runtime/ folder is intact.",
+            "无法启动内置 Node 引擎 (`{}`): {e}。请确保已完整解压便携版 .zip 或使用安装版 setup.exe 安装。",
             node_bin.display()
         )
     })?;
@@ -461,6 +541,14 @@ pub fn run() {
                 Err(err) => {
                     log_line(&format!("ERROR starting local desktop bridge: {err}"));
                     log_line("Final WebView URL: app://index.html (FALLBACK — local bridge unavailable)");
+                    show_native_warning(
+                        "maimai B50 Video Studio — 缺少本地运行文件",
+                        &format!(
+                            "本地渲染引擎未能启动：\n{}\n\n如果您下载的是便携版 .zip，请先右键选择「全部解压缩」，不要直接把 exe 单独拖出或留在压缩包内双击运行。\n（诊断日志：{}）",
+                            err,
+                            desktop_log_path().display()
+                        ),
+                    );
                     let banner_msg = format!(
                         "桌面本地渲染服务启动失败：{}（详细日志：{}）",
                         err,

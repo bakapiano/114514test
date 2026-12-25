@@ -1,8 +1,8 @@
 export type SkinBackgroundMode = "jacket-blur" | "image" | "gradient";
-export type SkinLayoutPreset = "classic" | "maigen";
+export type SkinLayoutPreset = "classic" | "maigen" | "scorehub";
 
 export interface SkinSource {
-  /** Built-in skin ID under skins/<id>/ (e.g. "maigen-prism", "dark-neon", "frost-glass", "arcade-prism") */
+  /** Built-in skin ID under skins/<id>/ (e.g. "maigen-prism", "scorehub-card") */
   id?: string;
   /** Remote .zip skin pack URL (e.g. "https://b50.bakapiano.com/api/skins/xxx.zip") */
   url?: string;
@@ -105,6 +105,28 @@ export interface SkinMaigenCardConfig {
   starImages?: Record<string, string>;
 }
 
+export interface SkinScoreHubConfig {
+  /** Nameplate position & scale (base 800x130) */
+  plateX?: number;
+  plateY?: number;
+  plateScale?: number;
+  /** B50 card position & scale (base 264x109) */
+  cardX?: number;
+  cardY?: number;
+  cardScale?: number;
+  /** Relative asset paths inside skin pack */
+  plateImage?: string;
+  avatarPlaceholderImage?: string;
+  nameBgImage?: string;
+  shougouImage?: string;
+  classRankImage?: string;
+  designBarImage?: string;
+  cardBgByDifficulty?: Record<string, string>;
+  ratingBarDir?: string;
+  ratingDigitDir?: string;
+  dxStarDir?: string;
+}
+
 export interface SkinSlotConfig {
   x?: number;
   y?: number;
@@ -150,7 +172,7 @@ export interface SkinManifest {
   author?: string;
   version?: string;
   description?: string;
-  /** Layout composition mode: "classic" (default) or "maigen" (mai-gen-videob50 iconic layout) */
+  /** Layout composition mode: "maigen" (mai-gen-videob50), "scorehub" (Score Hub 1:1 card+nameplate), or "classic" */
   layoutPreset?: SkinLayoutPreset;
   baseWidth: number;
   baseHeight: number;
@@ -159,6 +181,7 @@ export interface SkinManifest {
   background: SkinBackgroundConfig;
   chartStage: SkinChartStageConfig;
   maigenCard?: SkinMaigenCardConfig;
+  scorehub?: SkinScoreHubConfig;
   slots: SkinSlotsConfig;
 }
 
@@ -265,8 +288,19 @@ export interface SkinLoadedAssets {
   achievementDigits?: Record<string, SkinDrawableImage>;
   /** Level/constant digit sprites keyed by `${diffIndex}/${token}` e.g. "3/1", "3/4", "3/plus" */
   levelDigits?: Record<string, SkinDrawableImage>;
-  /** DX star sprites keyed by "0", "1", "3", "5" */
+  /** DX star sprites keyed by "0", "1", "2", "3", "4", "5" */
   dxStars?: Record<string, SkinDrawableImage>;
+  /** Score Hub 1:1 nameplate & footer assets */
+  plateImage?: SkinDrawableImage | null;
+  avatarPlaceholderImage?: SkinDrawableImage | null;
+  nameBgImage?: SkinDrawableImage | null;
+  shougouImage?: SkinDrawableImage | null;
+  classRankImage?: SkinDrawableImage | null;
+  designBarImage?: SkinDrawableImage | null;
+  /** DX Rating tier bar sprites keyed by "01".."11" */
+  ratingBars?: Record<string, SkinDrawableImage>;
+  /** DX Rating digit sprites keyed by "0".."9" */
+  ratingDigits?: Record<string, SkinDrawableImage>;
   /** Resolved font families registered from the skin pack */
   fontFamilies?: {
     sans?: string;

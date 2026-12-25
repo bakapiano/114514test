@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Build a 100% self-contained portable Windows x64 package (.zip) for
- * maimai B50 Video Studio Desktop.
+ * Build BOTH 100% self-contained Windows x64 distributions for
+ * maimai B50 Video Studio Desktop (with 5.71 MiB slim static FFmpeg):
  *
- * Output:
- *   desktop/dist-portable/maimai-b50-video-studio/
- *   desktop/dist-portable/maimai-b50-video-studio-win64-portable.zip
+ * Outputs (under desktop/dist-portable/):
+ *   1. maimai-b50-video-studio-win64-portable.zip  (unzip & run portable folder)
+ *   2. maimai-b50-video-studio-win64-setup.exe     (standard per-user NSIS wizard installer)
  *
  * Zero Node, zero FFmpeg, zero Git, zero repo files, and zero GitHub login
  * required on the target Windows 10/11 machine!
@@ -20,10 +20,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_DIR = resolve(__dirname, "..");
 const REPO_ROOT = resolve(DESKTOP_DIR, "..");
 
+const APP_VERSION = "1.0.0";
 const DIST_BASE = join(DESKTOP_DIR, "dist-portable");
 const PORTABLE_NAME = "maimai-b50-video-studio";
 const STAGE_DIR = join(DIST_BASE, PORTABLE_NAME);
 const ZIP_PATH = join(DIST_BASE, `${PORTABLE_NAME}-win64-portable.zip`);
+const SETUP_EXE_PATH = join(DIST_BASE, `${PORTABLE_NAME}-win64-setup.exe`);
 
 const RESOURCES_RUNTIME = join(STAGE_DIR, "resources", "runtime");
 const RESOURCES_APP = join(STAGE_DIR, "resources", "app");
@@ -31,6 +33,7 @@ const RESOURCES_BIN = join(RESOURCES_APP, "bin");
 
 const args = new Set(process.argv.slice(2));
 const skipTauriBuild = args.has("--skip-tauri-build");
+const skipInstaller = args.has("--skip-installer");
 
 function log(msg) {
   console.log(`[PortableBuild] ${msg}`);
@@ -65,13 +68,41 @@ function resolveFfmpegBinary() {
   if (process.env.B50_FFMPEG_PATH && existsSync(process.env.B50_FFMPEG_PATH)) {
     return { path: realpathSync(process.env.B50_FFMPEG_PATH), source: "env:B50_FFMPEG_PATH" };
   }
-  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable zip size)
+  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable/installer size)
   const slimCandidate = join(DESKTOP_DIR, ".cache", "ffmpeg-slim-win64.exe");
   if (existsSync(slimCandidate) && statSync(slimCandidate).size > 1_000_000) {
     return { path: realpathSync(slimCandidate), source: "desktop/.cache/ffmpeg-slim-win64.exe" };
   }
   // 3. System FFmpeg fallback
   return { path: resolveWindowsBinary("ffmpeg"), source: "system-PATH" };
+}
+
+function findMakeNsis() {
+  const localAppData = process.env.LOCALAPPDATA || "";
+  const candidates = [];
+
+  if (localAppData) {
+    const tauriDir = join(localAppData, "tauri");
+    if (existsSync(tauriDir)) {
+      for (const entry of readdirSync(tauriDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^NSIS/i.test(entry.name)) {
+          candidates.push(join(tauriDir, entry.name, "makensis.exe"));
+        }
+      }
+    }
+  }
+  candidates.push("C:\\Program Files (x86)\\NSIS\\makensis.exe", "C:\\Program Files\\NSIS\\makensis.exe");
+
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+
+  const res = spawnSync("where.exe", ["makensis"], { encoding: "utf8", windowsHide: true });
+  if (res.status === 0 && res.stdout) {
+    const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    if (first && existsSync(first)) return first;
+  }
+  return null;
 }
 
 function dirSizeBytes(dir) {
@@ -82,6 +113,40 @@ function dirSizeBytes(dir) {
     else total += statSync(full).size;
   }
   return total;
+}
+
+function buildStandardNsisInstaller() {
+  const makensis = findMakeNsis();
+  if (!makensis) {
+    throw new Error("makensis.exe not found (expected under %LOCALAPPDATA%\\tauri\\NSIS* or PATH)");
+  }
+  const nsiScript = join(__dirname, "installer-win64.nsi");
+  const iconPath = join(DESKTOP_DIR, "src-tauri", "icons", "icon.ico");
+  rmSync(SETUP_EXE_PATH, { force: true });
+
+  log(`Compiling standard NSIS installer (LZMA solid): ${SETUP_EXE_PATH} ...`);
+  log(`  makensis: ${makensis}`);
+  const t0 = Date.now();
+  execFileSync(
+    makensis,
+    [
+      "/INPUTCHARSET",
+      "UTF8",
+      "/V2",
+      `/DAPP_VERSION=${APP_VERSION}`,
+      `/DSTAGE_DIR=${STAGE_DIR}`,
+      `/DICON_PATH=${iconPath}`,
+      `/DOUT_EXE=${SETUP_EXE_PATH}`,
+      nsiScript,
+    ],
+    { stdio: "inherit", windowsHide: true },
+  );
+  if (!existsSync(SETUP_EXE_PATH)) {
+    throw new Error(`NSIS finished without producing ${SETUP_EXE_PATH}`);
+  }
+  const bytes = statSync(SETUP_EXE_PATH).size;
+  log(`NSIS setup.exe built in ${((Date.now() - t0) / 1000).toFixed(1)}s (${formatMiB(bytes)}, ${bytes} bytes)`);
+  return bytes;
 }
 
 async function main() {
@@ -214,11 +279,11 @@ async function main() {
     "maimai B50 Video Studio — Windows x64 独立便携版（免安装 / 免 GitHub）",
     "==================================================================",
     "",
-    "1. 解压整个文件夹到任意路径后，直接双击 `maimai-b50-video-studio.exe` 即可启动。",
+    "1. 请先右键 .zip 选择「全部解压缩」到任意目录，再双击 `maimai-b50-video-studio.exe` 启动。",
+    "   （切勿在压缩包内直接双击预览，也不要把 .exe 单独拖出当前文件夹。）",
     "2. 已内置 Node.js 22、精简版静态 FFmpeg（支持 NVIDIA NVENC / CPU libx264）、",
-    "   谱面引擎与全部默认皮肤，无需安装任何运行库，也无需登录 GitHub。",
-    "3. 请勿单独移动 `maimai-b50-video-studio.exe`（需保持同目录下 `resources/` 文件夹完整）。",
-    "4. 导出的 B50 视频默认保存在同目录 `output/` 文件夹内。",
+    "   谱面引擎与全部官方旗舰皮肤，无需安装任何运行库，也无需登录 GitHub。",
+    "3. 便携版导出视频默认保存在同目录 `output/`；安装版默认保存在 `视频\\maimai-b50-video-studio`。",
     "",
   ].join("\r\n");
   writeFileSync(join(STAGE_DIR, "README-使用说明.txt"), `\uFEFF${readmeContent}`, "utf8");
@@ -226,18 +291,27 @@ async function main() {
   const unpackedBytes = dirSizeBytes(STAGE_DIR);
   log(`Staged portable directory size: ${formatMiB(unpackedBytes)}`);
 
-  // 12. Pack into .zip using Windows built-in bsdtar (fast, handles large binaries reliably)
+  // 12. Pack portable .zip using Windows built-in bsdtar
   log(`Packing ZIP archive: ${ZIP_PATH} ...`);
   execFileSync("tar.exe", ["-a", "-c", "-f", ZIP_PATH, "-C", DIST_BASE, PORTABLE_NAME], {
     stdio: "inherit",
     windowsHide: true,
   });
-
   const zipBytes = statSync(ZIP_PATH).size;
+
+  // 13. Build standard per-user NSIS wizard installer (setup.exe)
+  let setupBytes = null;
+  if (!skipInstaller) {
+    setupBytes = buildStandardNsisInstaller();
+  }
+
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
   log(`DONE in ${elapsedSec}s!`);
   log(`  Portable folder : ${STAGE_DIR} (${formatMiB(unpackedBytes)})`);
   log(`  Portable ZIP    : ${ZIP_PATH} (${formatMiB(zipBytes)}, ${zipBytes} bytes)`);
+  if (setupBytes !== null) {
+    log(`  NSIS Setup EXE  : ${SETUP_EXE_PATH} (${formatMiB(setupBytes)}, ${setupBytes} bytes)`);
+  }
 }
 
 main().catch((err) => {

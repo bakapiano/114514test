@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { arch, cpus, platform } from "node:os";
+import { arch, cpus, homedir, platform } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,10 +65,22 @@ const EDITOR_DIST_DIR = resolve(
   PROJECT_ROOT,
   cliArgs["editor-dist"] || process.env.B50_EDITOR_DIST || "editor/dist",
 );
-const DEFAULT_OUTPUT_DIR = resolve(
-  PROJECT_ROOT,
-  cliArgs["out-dir"] || process.env.B50_DEFAULT_OUT_DIR || process.env.B50_OUTPUT_DIR || "out/desktop-renders",
-);
+function resolveDefaultOutputDir() {
+  const explicit = cliArgs["out-dir"] || process.env.B50_DEFAULT_OUT_DIR || process.env.B50_OUTPUT_DIR;
+  if (explicit) return resolve(PROJECT_ROOT, explicit);
+  const lowerRoot = PROJECT_ROOT.toLowerCase();
+  if (
+    IS_PORTABLE &&
+    (lowerRoot.includes("\\programs\\") ||
+      lowerRoot.includes("\\program files") ||
+      existsSync(resolve(PROJECT_ROOT, "..", "..", "Uninstall.exe")))
+  ) {
+    return join(homedir(), "Videos", "maimai-b50-video-studio");
+  }
+  return resolve(PROJECT_ROOT, "out/desktop-renders");
+}
+
+const DEFAULT_OUTPUT_DIR = resolveDefaultOutputDir();
 const READY_FILE = cliArgs["ready-file"] ? resolve(process.cwd(), cliArgs["ready-file"]) : "";
 const CACHE_DIR = join(PROJECT_ROOT, ".cache");
 const TSX_CLI_PATH = join(PROJECT_ROOT, "node_modules", "tsx", "dist", "cli.mjs");

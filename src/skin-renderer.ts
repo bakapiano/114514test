@@ -17,16 +17,15 @@ import type {
 } from "./skin-types";
 
 export const DEFAULT_SKIN_FONT_SANS =
-  '"Inter", "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "PingFang SC", "Yu Gothic UI", "Segoe UI", "DejaVu Sans", sans-serif';
+  '"Resource Han Rounded CN", "Inter", "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "PingFang SC", "Yu Gothic UI", "Segoe UI", "DejaVu Sans", sans-serif';
 
 export const DEFAULT_SKIN_FONT_NUM =
-  '"Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
+  '"Torus", "Resource Han Rounded CN", "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
 
 export const BUILTIN_SKIN_IDS: readonly ThemePresetId[] = [
   "maigen-prism",
-  "dark-neon",
-  "frost-glass",
-  "arcade-prism",
+  "scorehub-card",
+  "maigen-circle",
 ] as const;
 
 const DEFAULT_DIFF_COLORS: Record<string, string> = {
@@ -36,6 +35,22 @@ const DEFAULT_DIFF_COLORS: Record<string, string> = {
   "3": "#9333ea",
   "4": "#e2e8f0",
 };
+
+const SCOREHUB_LEVEL_COLORS = [
+  "#6fe163",
+  "#f8df3a",
+  "#fc4255",
+  "#9a15ff",
+  "#dc9fff",
+];
+
+const SCOREHUB_ID_COLORS = [
+  "#81d955",
+  "#f5bd15",
+  "#ff818d",
+  "#9f51dc",
+  "#8a00e2",
+];
 
 const DIFF_META_DEFAULTS: Record<number, { label: string; bg: string; text: string; accent: string }> = {
   0: { label: "BASIC", bg: "#22c55e", text: "#ffffff", accent: "#4ade80" },
@@ -60,6 +75,49 @@ const DEFAULT_SLOTS: Required<SkinSlotsConfig> = {
   commentBox: { x: 64, y: 756, width: 780, height: 204, fontSize: 22, radius: 18, visible: true },
   footer: { x: 64, y: 1020, maxWidth: 780, fontSize: 21, visible: true },
   progressBar: { visible: true, height: 6 },
+};
+
+/** Fallback base manifest for custom third-party `.zip` skins that use `layoutPreset: "classic"`. */
+const CLASSIC_CUSTOM_BASE: SkinManifest = {
+  schemaVersion: 1,
+  id: "custom-classic",
+  name: "Custom Classic Skin",
+  author: "Community",
+  version: "1.0.0",
+  layoutPreset: "classic",
+  baseWidth: 1920,
+  baseHeight: 1080,
+  colors: {
+    title: "#ffffff",
+    subText: "rgba(203, 213, 225, 0.92)",
+    mutedText: "rgba(148, 163, 184, 0.9)",
+    rating: "#fbbf24",
+    b15Accent: "#38bdf8",
+    b35Accent: "#f472b6",
+    cardBg: "rgba(15, 23, 42, 0.78)",
+    cardBorder: "rgba(255, 255, 255, 0.14)",
+    commentBg: "rgba(15, 23, 42, 0.66)",
+    stageRing: "rgba(255, 255, 255, 0.22)",
+    difficulties: { ...DEFAULT_DIFF_COLORS },
+  },
+  background: {
+    mode: "jacket-blur",
+    blurPx: 30,
+    brightness: 0.42,
+    saturate: 1.25,
+    gradientStops: ["#0b1020", "#111827", "#090d16"],
+    vignetteStops: ["rgba(7, 10, 19, 0.85)", "rgba(7, 10, 19, 0.72)", "rgba(7, 10, 19, 0.56)"],
+  },
+  chartStage: {
+    x: 903,
+    y: 65,
+    size: 950,
+    clipCircle: true,
+    backdropColor: "rgba(6, 9, 16, 0.82)",
+    ringColor: "rgba(255, 255, 255, 0.22)",
+    ringWidth: 3,
+  },
+  slots: { ...DEFAULT_SLOTS },
 };
 
 export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
@@ -174,163 +232,254 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
       },
     },
   },
-  "dark-neon": {
+  "scorehub-card": {
     schemaVersion: 1,
-    id: "dark-neon",
-    name: "Dark Neon",
+    id: "scorehub-card",
+    name: "Score Hub B50 卡片",
     author: "maimai Score Hub",
     version: "1.0.0",
-    description: "Classic dark midnight backdrop with vibrant cyan/magenta neon accents.",
-    layoutPreset: "classic",
+    description:
+      "1:1 replica of maimai Score Hub's iconic Best 50 export card, player nameplate (姓名框), DX Rating tiers, and pastel aurora backdrop.",
+    layoutPreset: "scorehub",
     baseWidth: 1920,
     baseHeight: 1080,
     colors: {
-      title: "#ffffff",
-      subText: "rgba(203, 213, 225, 0.92)",
-      mutedText: "rgba(148, 163, 184, 0.9)",
-      rating: "#fbbf24",
-      b15Accent: "#38bdf8",
-      b35Accent: "#f472b6",
-      cardBg: "rgba(15, 23, 42, 0.78)",
-      cardBorder: "rgba(255, 255, 255, 0.14)",
-      commentBg: "rgba(15, 23, 42, 0.66)",
-      stageRing: "rgba(255, 255, 255, 0.22)",
-      difficulties: { ...DEFAULT_DIFF_COLORS },
+      title: "#1e1b4b",
+      subText: "#334155",
+      mutedText: "#64748b",
+      rating: "#7c81ff",
+      b15Accent: "#6366f1",
+      b35Accent: "#ec4899",
+      cardBg: "rgba(255, 255, 255, 0.90)",
+      cardBorder: "rgba(124, 129, 255, 0.36)",
+      commentBg: "rgba(255, 255, 255, 0.88)",
+      stageRing: "rgba(255, 255, 255, 0.92)",
+      difficulties: {
+        "0": "#6fe163",
+        "1": "#f8df3a",
+        "2": "#fc4255",
+        "3": "#9a15ff",
+        "4": "#dc9fff",
+      },
     },
     background: {
-      mode: "jacket-blur",
-      blurPx: 30,
-      brightness: 0.42,
-      saturate: 1.25,
-      gradientStops: ["#0b1020", "#111827", "#090d16"],
-      vignetteStops: ["rgba(7, 10, 19, 0.85)", "rgba(7, 10, 19, 0.72)", "rgba(7, 10, 19, 0.56)"],
+      mode: "image",
+      image: "assets/bg_scorehub.jpg",
+      blurPx: 0,
+      brightness: 1.0,
+      saturate: 1.0,
+      vignetteEnabled: false,
+      gradientStops: ["#7c81ff", "#c1f7e1", "#ffffff"],
     },
     chartStage: {
-      x: 903,
-      y: 65,
-      size: 950,
+      x: 924,
+      y: 68,
+      size: 944,
       clipCircle: true,
-      backdropColor: "rgba(6, 9, 16, 0.82)",
-      ringColor: "rgba(255, 255, 255, 0.22)",
-      ringWidth: 3,
-      bezelImage: "assets/stage_bezel.png",
-      bezelPadding: 20,
+      backdropColor: "rgba(12, 16, 30, 0.92)",
+      ringColor: "rgba(255, 255, 255, 0.92)",
+      ringWidth: 6,
     },
-    slots: { ...DEFAULT_SLOTS },
-  },
-  "frost-glass": {
-    schemaVersion: 1,
-    id: "frost-glass",
-    name: "Frost Glass",
-    author: "maimai Score Hub",
-    version: "1.0.0",
-    description: "Cool Arctic translucent frost panels with ice-blue and lavender highlights.",
-    layoutPreset: "classic",
-    baseWidth: 1920,
-    baseHeight: 1080,
-    colors: {
-      title: "#f8fafc",
-      subText: "rgba(226, 232, 240, 0.94)",
-      mutedText: "rgba(191, 219, 254, 0.85)",
-      rating: "#fde047",
-      b15Accent: "#7dd3fc",
-      b35Accent: "#c4b5fd",
-      cardBg: "rgba(241, 245, 249, 0.14)",
-      cardBorder: "rgba(226, 232, 240, 0.34)",
-      commentBg: "rgba(241, 245, 249, 0.12)",
-      stageRing: "rgba(186, 230, 253, 0.45)",
-      difficulties: { ...DEFAULT_DIFF_COLORS },
-    },
-    background: {
-      mode: "jacket-blur",
-      blurPx: 34,
-      brightness: 0.48,
-      saturate: 1.15,
-      overlayImage: "assets/frame_overlay.png",
-      gradientStops: ["#0f1d35", "#1c2e4a", "#0d1b2a"],
-      vignetteStops: ["rgba(14, 29, 52, 0.78)", "rgba(18, 36, 62, 0.64)", "rgba(12, 24, 44, 0.52)"],
-    },
-    chartStage: {
-      x: 903,
-      y: 65,
-      size: 950,
-      clipCircle: true,
-      backdropColor: "rgba(8, 16, 30, 0.80)",
-      ringColor: "rgba(186, 230, 253, 0.45)",
-      ringWidth: 3,
-    },
-    slots: { ...DEFAULT_SLOTS },
-  },
-  "arcade-prism": {
-    schemaVersion: 1,
-    id: "arcade-prism",
-    name: "Arcade PRiSM",
-    author: "maimai Score Hub",
-    version: "1.0.0",
-    description: "PRiSM-inspired neon purple arcade cabinet bezel & prism frame overlay.",
-    layoutPreset: "classic",
-    baseWidth: 1920,
-    baseHeight: 1080,
-    colors: {
-      title: "#ffffff",
-      subText: "rgba(243, 232, 255, 0.92)",
-      mutedText: "rgba(216, 180, 254, 0.85)",
-      rating: "#fbbf24",
-      b15Accent: "#22d3ee",
-      b35Accent: "#fb7185",
-      cardBg: "rgba(30, 18, 56, 0.80)",
-      cardBorder: "rgba(244, 114, 182, 0.38)",
-      commentBg: "rgba(30, 18, 56, 0.68)",
-      stageRing: "rgba(244, 114, 182, 0.42)",
-      difficulties: { ...DEFAULT_DIFF_COLORS },
-    },
-    background: {
-      mode: "jacket-blur",
-      blurPx: 28,
-      brightness: 0.44,
-      saturate: 1.3,
-      overlayImage: "assets/frame_overlay.png",
-      gradientStops: ["#1a0b2e", "#24113d", "#0c1433"],
-      vignetteStops: ["rgba(24, 10, 44, 0.84)", "rgba(18, 16, 48, 0.70)", "rgba(10, 18, 42, 0.58)"],
-    },
-    chartStage: {
-      x: 903,
-      y: 65,
-      size: 950,
-      clipCircle: true,
-      backdropColor: "rgba(10, 6, 24, 0.84)",
-      ringColor: "rgba(244, 114, 182, 0.42)",
-      ringWidth: 3,
-      bezelImage: "assets/stage_bezel.png",
-      bezelPadding: 24,
+    scorehub: {
+      plateX: 48,
+      plateY: 38,
+      plateScale: 1.03,
+      cardX: 48,
+      cardY: 244,
+      cardScale: 3.12,
+      plateImage: "assets/plate.png",
+      avatarPlaceholderImage: "assets/avatar_placeholder.png",
+      nameBgImage: "assets/name_bg.png",
+      shougouImage: "assets/shougou.png",
+      classRankImage: "assets/class_rank.png",
+      designBarImage: "assets/design_bar.png",
+      cardBgByDifficulty: {
+        "0": "assets/cards/0.png",
+        "1": "assets/cards/1.png",
+        "2": "assets/cards/2.png",
+        "3": "assets/cards/3.png",
+        "4": "assets/cards/4.png",
+      },
+      ratingBarDir: "assets/rating_bars",
+      ratingDigitDir: "assets/rating_digits",
+      dxStarDir: "assets/dx_stars",
     },
     slots: {
       ...DEFAULT_SLOTS,
-      jacket: {
-        ...DEFAULT_SLOTS.jacket,
-        frameImage: "assets/jacket_frame.png",
+      rankBadge: { imageDir: "assets/badges/", visible: true },
+      statusBadges: { imageDir: "assets/badges/", visible: true },
+      commentBox: {
+        x: 48,
+        y: 608,
+        width: 824,
+        height: 348,
+        fontSize: 25,
+        radius: 22,
+        color: "#1e293b",
+        bgColor: "rgba(255, 255, 255, 0.90)",
+        borderColor: "rgba(124, 129, 255, 0.36)",
+        visible: true,
+      },
+      footer: {
+        x: 48,
+        y: 976,
+        maxWidth: 824,
+        fontSize: 22,
+        visible: true,
+      },
+      progressBar: {
+        visible: true,
+        height: 6,
+        color: "#7c81ff",
+        bgColor: "rgba(124, 129, 255, 0.22)",
+      },
+    },
+  },
+  "maigen-circle": {
+    schemaVersion: 1,
+    id: "maigen-circle",
+    name: "mai-gen CiRCLE (2026主题)",
+    author: "Nick-bit233 (mai-gen-videob50) / maimai Score Hub",
+    version: "1.0.0",
+    description:
+      "maimai DX CiRCLE 2026 visual theme adapted from Nick-bit233/mai-gen-videob50 with orbital pink/lime backdrop, CiRCLE OP/ED frame, cabinet mascot stage, and sprite score cards.",
+    layoutPreset: "maigen",
+    baseWidth: 1920,
+    baseHeight: 1080,
+    colors: {
+      title: "#ffffff",
+      subText: "#ffffff",
+      mutedText: "#fce7f3",
+      rating: "#fde047",
+      b15Accent: "#002de8",
+      b35Accent: "#ff5db1",
+      cardBg: "rgba(44, 10, 56, 0.80)",
+      cardBorder: "rgba(255, 255, 255, 0.42)",
+      commentBg: "rgba(44, 10, 56, 0.62)",
+      stageRing: "rgba(118, 118, 118, 0.55)",
+      difficulties: { ...DEFAULT_DIFF_COLORS },
+    },
+    background: {
+      mode: "image",
+      image: "assets/bg_circle.jpg",
+      blurPx: 0,
+      brightness: 0.88,
+      saturate: 1.04,
+      vignetteEnabled: false,
+      contentFrameImage: "assets/content_base_maimai.png",
+      introBgImage: "assets/intro_base_maimai_circle.png",
+      introTextStyle: {
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 5,
+        fontSize: 44,
+        align: "center",
+      },
+      gradientStops: ["#ff79c6", "#ffaede", "#ffd7ef"],
+    },
+    chartStage: {
+      x: 175,
+      y: 355,
+      size: 540,
+      clipCircle: true,
+      backdropColor: "rgba(8, 12, 22, 0.96)",
+      ringColor: "rgba(118, 118, 118, 0.65)",
+      ringWidth: 2,
+    },
+    maigenCard: {
+      x: 940,
+      y: 170,
+      scale: 0.55,
+      headerX: 940,
+      headerY: 100,
+      headerFontSize: 50,
+      headerStrokeColor: "#000000",
+      headerStrokeWidth: 6,
+      cardBgByDifficulty: {
+        "0": "assets/cards/0.png",
+        "1": "assets/cards/1.png",
+        "2": "assets/cards/2.png",
+        "3": "assets/cards/3.png",
+        "4": "assets/cards/4.png",
+      },
+      achievementNumberDir: "assets/numbers/achievement",
+      levelNumberDir: "assets/numbers/level",
+      starImages: {
+        "0": "assets/stars/0.png",
+        "1": "assets/stars/1.png",
+        "3": "assets/stars/3.png",
+        "5": "assets/stars/5.png",
+      },
+    },
+    slots: {
+      ...DEFAULT_SLOTS,
+      topBadges: { x: 940, y: 100, visible: true },
+      jacket: { x: 964, y: 199, size: 219, radius: 8, visible: true },
+      rankBadge: { imageDir: "assets/badges/", visible: true },
+      statusBadges: { imageDir: "assets/badges/", visible: true },
+      commentBox: {
+        x: 1037,
+        y: 608,
+        width: 710,
+        height: 355,
+        fontSize: 28,
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 4,
+        visible: true,
+      },
+      footer: {
+        x: 960,
+        y: 1044,
+        maxWidth: 880,
+        fontSize: 21,
+        color: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 4,
+        visible: true,
+      },
+      progressBar: {
+        visible: true,
+        height: 6,
+        color: "#002de8",
+        bgColor: "rgba(0, 0, 0, 0.25)",
       },
     },
   },
 };
 
+/**
+ * Returns one of the built-in skin manifests.
+ * Any legacy preset ("dark-neon", "frost-glass", "arcade-prism") or unknown ID
+ * gracefully falls back to `"maigen-prism"` without throwing.
+ */
 export function getBuiltinSkinManifest(preset?: string): SkinManifest {
   if (preset && preset in BUILTIN_SKIN_MANIFESTS) {
     return BUILTIN_SKIN_MANIFESTS[preset as ThemePresetId];
   }
-  return BUILTIN_SKIN_MANIFESTS["dark-neon"];
+  return BUILTIN_SKIN_MANIFESTS["maigen-prism"];
 }
 
 export function normalizeSkinManifest(
   raw: Partial<SkinManifest> | null | undefined,
-  fallbackPreset: string = "dark-neon",
+  fallbackPreset: string = "maigen-prism",
 ): SkinManifest {
-  const inferredFallback =
-    raw?.layoutPreset === "maigen" && !(fallbackPreset in BUILTIN_SKIN_MANIFESTS)
-      ? "maigen-prism"
-      : fallbackPreset;
-  const base = getBuiltinSkinManifest(inferredFallback);
-  if (!raw || typeof raw !== "object") return base;
+  if (!raw || typeof raw !== "object") {
+    return getBuiltinSkinManifest(fallbackPreset);
+  }
+
+  let base: SkinManifest;
+  if (raw.id && raw.id in BUILTIN_SKIN_MANIFESTS) {
+    base = BUILTIN_SKIN_MANIFESTS[raw.id as ThemePresetId];
+  } else if (raw.layoutPreset === "scorehub") {
+    base = BUILTIN_SKIN_MANIFESTS["scorehub-card"];
+  } else if (raw.layoutPreset === "maigen") {
+    base = BUILTIN_SKIN_MANIFESTS["maigen-prism"];
+  } else if (raw.layoutPreset === "classic" || (!raw.layoutPreset && !raw.maigenCard && !raw.scorehub && raw.id)) {
+    base = CLASSIC_CUSTOM_BASE;
+  } else {
+    base = getBuiltinSkinManifest(fallbackPreset);
+  }
 
   const baseSlots = base.slots ?? DEFAULT_SLOTS;
   const mergedSlots: SkinSlotsConfig = {
@@ -361,7 +510,7 @@ export function normalizeSkinManifest(
     author: raw.author ?? base.author,
     version: raw.version ?? base.version,
     description: raw.description ?? base.description,
-    layoutPreset: raw.layoutPreset ?? base.layoutPreset ?? "classic",
+    layoutPreset: raw.layoutPreset ?? base.layoutPreset ?? "maigen",
     baseWidth: typeof raw.baseWidth === "number" && raw.baseWidth > 0 ? raw.baseWidth : 1920,
     baseHeight: typeof raw.baseHeight === "number" && raw.baseHeight > 0 ? raw.baseHeight : 1080,
     fonts: raw.fonts ? { ...raw.fonts } : undefined,
@@ -401,6 +550,13 @@ export function normalizeSkinManifest(
             achievementNumberDir: raw.maigenCard?.achievementNumberDir ?? base.maigenCard?.achievementNumberDir,
             levelNumberDir: raw.maigenCard?.levelNumberDir ?? base.maigenCard?.levelNumberDir,
             starImages: raw.maigenCard?.starImages ?? base.maigenCard?.starImages,
+          }
+        : undefined,
+    scorehub:
+      raw.scorehub || base.scorehub
+        ? {
+            ...(base.scorehub ?? {}),
+            ...(raw.scorehub ?? {}),
           }
         : undefined,
     slots: mergedSlots,
@@ -459,7 +615,12 @@ function getRankInfo(achievement: number): { label: string; color: string } {
   if (achievement >= 970_000) return { label: "S", color: "#fca5a5" };
   if (achievement >= 940_000) return { label: "AAA", color: "#c084fc" };
   if (achievement >= 900_000) return { label: "AA", color: "#a78bfa" };
-  return { label: "A", color: "#94a3b8" };
+  if (achievement >= 800_000) return { label: "A", color: "#94a3b8" };
+  if (achievement >= 750_000) return { label: "BBB", color: "#60a5fa" };
+  if (achievement >= 700_000) return { label: "BB", color: "#60a5fa" };
+  if (achievement >= 600_000) return { label: "B", color: "#60a5fa" };
+  if (achievement >= 500_000) return { label: "C", color: "#94a3b8" };
+  return { label: "D", color: "#94a3b8" };
 }
 
 function getDxStars(dxScore: number | null, dxScoreMax: number | null): number {
@@ -480,13 +641,29 @@ function getDxStarAssetTier(stars: number): string {
   return "0";
 }
 
+function findScoreHubRatingTierKey(rating: number): string {
+  if (rating < 1000) return "01";
+  if (rating < 2000) return "02";
+  if (rating < 4000) return "03";
+  if (rating < 7000) return "04";
+  if (rating < 10000) return "05";
+  if (rating < 12000) return "06";
+  if (rating < 13000) return "07";
+  if (rating < 14000) return "08";
+  if (rating < 14500) return "09";
+  if (rating < 15000) return "10";
+  return "11";
+}
+
 function formatFcBadge(fc: string | null): { text: string; bg: string } | null {
-  switch (fc) {
+  switch (fc?.toLowerCase()) {
     case "app":
+    case "ap+":
       return { text: "AP+", bg: "#f59e0b" };
     case "ap":
       return { text: "AP", bg: "#f97316" };
     case "fcp":
+    case "fc+":
       return { text: "FC+", bg: "#10b981" };
     case "fc":
       return { text: "FC", bg: "#22c55e" };
@@ -496,12 +673,17 @@ function formatFcBadge(fc: string | null): { text: string; bg: string } | null {
 }
 
 function formatFsBadge(fs: string | null): { text: string; bg: string } | null {
-  switch (fs) {
+  switch (fs?.toLowerCase()) {
     case "fsdp":
+    case "fsd+":
+    case "fdxp":
+    case "fdx+":
       return { text: "FDX+", bg: "#f59e0b" };
     case "fsd":
+    case "fdx":
       return { text: "FDX", bg: "#eab308" };
     case "fsp":
+    case "fs+":
       return { text: "FS+", bg: "#3b82f6" };
     case "fs":
       return { text: "FS", bg: "#60a5fa" };
@@ -700,6 +882,658 @@ export function getSkinStageMetrics(
 }
 
 /**
+ * Draws a crisp stylized player avatar placeholder inside a rounded square when no avatar image is loaded.
+ */
+function drawAvatarPlaceholderVector(ctx: SkinCanvasContext, x: number, y: number, size: number): void {
+  ctx.save();
+  roundRectPath(ctx, x, y, size, size, 12);
+  const g = ctx.createLinearGradient(x, y, x + size, y + size);
+  g.addColorStop(0, "#6366f1");
+  g.addColorStop(0.55, "#8b5cf6");
+  g.addColorStop(1, "#ec4899");
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.clip();
+
+  // Subtle highlight ring
+  ctx.beginPath();
+  ctx.arc(x + size * 0.5, y + size * 0.38, size * 0.2, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x + size * 0.5, y + size * 0.95, size * 0.36, Math.PI, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  roundRectPath(ctx, x, y, size, size, 12);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * 1:1 Replica of maimai Score Hub's Profile Nameplate (姓名框) from `score-export.profile-renderer.ts`.
+ * Native coordinate system: 800x130, positioned at `(x, y)` and scaled by `scale`.
+ */
+function drawScoreHubNameplate(
+  ctx: SkinCanvasContext,
+  user: B50User,
+  assets: SkinLoadedAssets | undefined,
+  fonts: { sans: string; num: string },
+  x: number,
+  y: number,
+  scale: number,
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  // Soft outer shadow behind the 800x130 plate
+  ctx.save();
+  roundRectPath(ctx, 0, 0, 800, 130, 12);
+  ctx.shadowColor = "rgba(30, 27, 75, 0.28)";
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = "#1e1b4b";
+  ctx.fill();
+  ctx.restore();
+
+  // 1. Plate background (`UI_Plate_300501.png`, 800x130)
+  ctx.save();
+  roundRectPath(ctx, 0, 0, 800, 130, 12);
+  ctx.clip();
+  if (isDrawableReady(assets?.plateImage)) {
+    ctx.drawImage(assets.plateImage, 0, 0, 800, 130);
+  } else {
+    const pg = ctx.createLinearGradient(0, 0, 800, 130);
+    pg.addColorStop(0, "#1e1b4b");
+    pg.addColorStop(0.5, "#312e81");
+    pg.addColorStop(1, "#581c87");
+    ctx.fillStyle = pg;
+    ctx.fillRect(0, 0, 800, 130);
+  }
+  ctx.restore();
+
+  // Crisp white outer plate border
+  ctx.save();
+  roundRectPath(ctx, 0, 0, 800, 130, 12);
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.stroke();
+  ctx.restore();
+
+  // 2. Square Avatar at (5, 5, 120, 120) — exact Score Hub coords (PX+5, 65 -> local 5, 5)
+  if (isDrawableReady(assets?.avatarPlaceholderImage)) {
+    ctx.save();
+    roundRectPath(ctx, 5, 5, 120, 120, 10);
+    ctx.clip();
+    ctx.drawImage(assets.avatarPlaceholderImage, 5, 5, 120, 120);
+    ctx.restore();
+  } else {
+    drawAvatarPlaceholderVector(ctx, 5, 5, 120);
+  }
+
+  // 3. DX Rating Bar at (135, 12, 186, 35) + 5 Rating Digits at (220 + 15*n, 20, 17, 20)
+  const tierKey = findScoreHubRatingTierKey(user.rating);
+  const ratingBarImg = assets?.ratingBars?.[tierKey] ?? assets?.ratingBars?.["11"];
+  if (isDrawableReady(ratingBarImg)) {
+    ctx.drawImage(ratingBarImg, 135, 12, 186, 35);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 135, 12, 186, 35, 10);
+    const rg = ctx.createLinearGradient(135, 12, 321, 12);
+    rg.addColorStop(0, "#f472b6");
+    rg.addColorStop(0.35, "#fbbf24");
+    rg.addColorStop(0.7, "#34d399");
+    rg.addColorStop(1, "#38bdf8");
+    ctx.fillStyle = rg;
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = `800 12px ${fonts.num}`;
+    ctx.fillStyle = "#1e1b4b";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText("DX RATING", 143, 30);
+    ctx.restore();
+  }
+
+  const ratingStr = String(Math.max(0, Math.round(user.rating))).padStart(5, "0");
+  const hasRatingDigits =
+    assets?.ratingDigits && Array.from(ratingStr).every((d) => isDrawableReady(assets.ratingDigits?.[d]));
+  if (hasRatingDigits && assets?.ratingDigits) {
+    for (let n = 0; n < ratingStr.length; n++) {
+      const digitImg = assets.ratingDigits[ratingStr[n]];
+      ctx.drawImage(digitImg, 220 + 15 * n, 20, 17, 20);
+    }
+  } else {
+    ctx.save();
+    ctx.font = `900 18px ${fonts.num}`;
+    ctx.fillStyle = "#fde047";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    drawStyledText(ctx, String(user.rating), 312, 30, "#000000", 3);
+    ctx.restore();
+  }
+
+  // 4. Class Rank badge at (320, 0, 90, 54)
+  if (isDrawableReady(assets?.classRankImage)) {
+    ctx.drawImage(assets.classRankImage, 320, 0, 90, 54);
+  }
+
+  // 5. Username box (`Name.png`) at (135, 55) + username text at (145, 75)
+  if (isDrawableReady(assets?.nameBgImage)) {
+    const { w, h } = getImageSize(assets.nameBgImage);
+    ctx.drawImage(assets.nameBgImage, 135, 55, w, h);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 135, 55, 270, 38, 8);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#c2410c";
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.font = `700 24px ${fonts.sans}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#0f172a";
+  drawTruncatedText(ctx, user.displayName || "PLAYER", 145, 75, 250);
+  ctx.restore();
+
+  // 6. Rainbow Title Bar (`UI_CMN_Shougou_Rainbow.png`) at (135, 100, 270, 27) + centered title at (270, 113)
+  if (isDrawableReady(assets?.shougouImage)) {
+    ctx.drawImage(assets.shougouImage, 135, 100, 270, 27);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 135, 100, 270, 27, 13);
+    const sg = ctx.createLinearGradient(135, 100, 405, 100);
+    sg.addColorStop(0, "#fecdd3");
+    sg.addColorStop(0.35, "#fef08a");
+    sg.addColorStop(0.65, "#bbf7d0");
+    sg.addColorStop(1, "#bae6fd");
+    ctx.fillStyle = sg;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#f97316";
+    ctx.stroke();
+    ctx.restore();
+  }
+  const titleLabel = user.title?.trim() || `B35 ${user.b35Sum} + B15 ${user.b15Sum}`;
+  ctx.save();
+  ctx.font = `700 13px ${fonts.sans}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(0, 0, 0, 0.82)";
+  drawTruncatedText(ctx, titleLabel, 270, 113.5, 246);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * 1:1 Replica of maimai Score Hub's Best 50 Score Card (`264x109`) from `score-export.card-renderer.ts`.
+ * Drawn at `(x, y)` scaled cleanly by `scale` (e.g. `3.12` -> `824x340px` crisp 1080p!).
+ */
+function drawScoreHubB50Card(
+  ctx: SkinCanvasContext,
+  entry: B50Entry,
+  coverImg: SkinDrawableImage | null,
+  assets: SkinLoadedAssets | undefined,
+  fonts: { sans: string; num: string },
+  x: number,
+  y: number,
+  scale: number,
+  showDxScore: boolean,
+): void {
+  const diffIdx = Math.max(0, Math.min(4, entry.chartIndex ?? 3));
+  const levelColor = SCOREHUB_LEVEL_COLORS[diffIdx] ?? "#9a15ff";
+  const idColor = SCOREHUB_ID_COLORS[diffIdx] ?? "#9f51dc";
+  const textColor = diffIdx === 4 ? "#8a00e2" : "#ffffff";
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  // Soft elevation shadow matching Score Hub UI
+  ctx.save();
+  roundRectPath(ctx, 0, 0, 264, 109, 8);
+  ctx.shadowColor = "rgba(30, 27, 75, 0.25)";
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = levelColor;
+  ctx.fill();
+  ctx.restore();
+
+  // 1. Per-difficulty card background (`b50_score_{basic..remaster}.png`, 264x109)
+  const diffBg = assets?.cardBgByDifficulty?.[String(diffIdx)];
+  if (isDrawableReady(diffBg)) {
+    ctx.drawImage(diffBg, 0, 0, 264, 109);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 0, 0, 264, 109, 8);
+    ctx.fillStyle = levelColor;
+    ctx.fill();
+    // Bottom white badge strip
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 77, 264, 32);
+    // Thin white title separator
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(91, 24, 169, 2);
+    ctx.restore();
+  }
+
+  // 2. Jacket cover at (12, 12, 75, 75) — exact score-export.card-renderer.ts:100-105
+  if (isDrawableReady(coverImg)) {
+    ctx.drawImage(coverImg, 12, 12, 75, 75);
+  } else {
+    ctx.save();
+    ctx.fillStyle = "#1f2937";
+    ctx.fillRect(12, 12, 75, 75);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = `700 10px ${fonts.sans}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("No Cover", 49.5, 49.5);
+    ctx.restore();
+  }
+
+  // 3. Song title at (93, 14), maxW = 163 — exact line 120-124
+  ctx.save();
+  ctx.font = `700 14px ${fonts.sans}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = textColor;
+  drawTruncatedText(ctx, entry.title, 93, 14, 163);
+
+  // 4. Achievement score at (93, 38) — exact line 126-129
+  const scoreText = entry.score || `${(entry.achievement / 10000).toFixed(4)}%`;
+  ctx.font = `800 22px ${fonts.num}`;
+  ctx.fillStyle = textColor;
+  ctx.fillText(scoreText, 93, 38);
+
+  // 5. Constant → Rating at (93, 65) + DX Score at (219, 65) — exact line 131-152
+  const ds = Number.isFinite(entry.detailLevel) ? entry.detailLevel.toFixed(1) : entry.level;
+  const ra = Math.round(entry.rating);
+  const dxScoreText =
+    showDxScore && entry.dxScore != null && entry.dxScoreMax != null
+      ? `${entry.dxScore}/${entry.dxScoreMax}`
+      : showDxScore && entry.dxScore != null
+        ? String(entry.dxScore)
+        : null;
+  ctx.font = `700 15px ${fonts.num}`;
+  ctx.textAlign = "left";
+  drawTruncatedText(ctx, `${ds} → ${ra}`, 93, 65, dxScoreText ? 112 : 163);
+  if (dxScoreText) {
+    ctx.textAlign = "center";
+    ctx.fillText(dxScoreText, 219, 65);
+  }
+  ctx.restore();
+
+  // 6. Chart Type badge (`DX.png` / `SD.png`) at (51, 91, 37, 14) — exact line 154-165
+  const typeCode = entry.type === "dx" ? "DX" : "STD";
+  const typeImg = lookupBadgeImage(assets, typeCode);
+  if (typeImg) {
+    ctx.drawImage(typeImg, 51, 91, 37, 14);
+  } else {
+    ctx.save();
+    roundRectPath(ctx, 51, 91, 34, 14, 3);
+    ctx.fillStyle = entry.type === "dx" ? "#f97316" : "#3b82f6";
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 9px ${fonts.num}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(typeCode, 68, 98);
+    ctx.restore();
+  }
+
+  // 7. Rank icon (`UI_TTR_Rank_*.png`) at (92, 78, 63, 28) — exact line 167-178
+  const rankInfo = getRankInfo(entry.achievement);
+  const rankImg = lookupBadgeImage(assets, rankInfo.label);
+  if (rankImg) {
+    ctx.drawImage(rankImg, 92, 78, 63, 28);
+  } else {
+    ctx.save();
+    ctx.font = `900 16px ${fonts.num}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#f59e0b";
+    drawStyledText(ctx, rankInfo.label, 98, 84, "#000000", 1.5);
+    ctx.restore();
+  }
+
+  // 8. FC badge at (154, 77, 34, 34) — exact line 180-198
+  const fcBadge = formatFcBadge(entry.fc);
+  if (fcBadge) {
+    const fcImg = lookupBadgeImage(assets, fcBadge.text);
+    if (fcImg) {
+      ctx.drawImage(fcImg, 154, 77, 34, 34);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(171, 94, 14, 0, Math.PI * 2);
+      ctx.fillStyle = fcBadge.bg;
+      ctx.fill();
+      ctx.font = `800 9px ${fonts.num}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(fcBadge.text, 171, 94);
+      ctx.restore();
+    }
+  }
+
+  // 9. FS badge at (185, 77, 34, 34) — exact line 200-218
+  const fsBadge = formatFsBadge(entry.fs);
+  if (fsBadge) {
+    const fsImg = lookupBadgeImage(assets, fsBadge.text);
+    if (fsImg) {
+      ctx.drawImage(fsImg, 185, 77, 34, 34);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(202, 94, 14, 0, Math.PI * 2);
+      ctx.fillStyle = fsBadge.bg;
+      ctx.fill();
+      ctx.font = `800 8px ${fonts.num}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(fsBadge.text, 202, 94);
+      ctx.restore();
+    }
+  }
+
+  // 10. DX Star Gauge (`UI_GAM_Gauge_DXScoreIcon_0{1..5}.png`) at (217, 80, 47, 26) — exact line 220-225
+  const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
+  if (showDxScore && stars > 0) {
+    const dxStarImg = assets?.dxStars?.[String(stars)];
+    if (isDrawableReady(dxStarImg)) {
+      ctx.drawImage(dxStarImg, 217, 80, 47, 26);
+    } else {
+      ctx.save();
+      ctx.font = `700 10px ${fonts.sans}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = stars >= 5 ? "#f59e0b" : stars >= 3 ? "#fb923c" : "#22c55e";
+      ctx.fillText("★".repeat(stars), 240, 93);
+      ctx.restore();
+    }
+  }
+
+  // 11. Song ID at (26, 98), centered, color = ID_COLORS[diffIdx] — exact line 227-231
+  ctx.save();
+  ctx.font = `700 13px ${fonts.num}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = idColor;
+  ctx.fillText(entry.musicId, 26, 98);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * Official Score Hub footer bar (`design.png` + stroked "Generated by MaiScoreHub").
+ */
+function drawScoreHubFooterBar(
+  ctx: SkinCanvasContext,
+  assets: SkinLoadedAssets | undefined,
+  fonts: { sans: string; num: string },
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  creditText = "Generated by MaiScoreHub",
+): void {
+  ctx.save();
+  if (isDrawableReady(assets?.designBarImage)) {
+    ctx.drawImage(assets.designBarImage, x, y, w, h);
+  } else {
+    roundRectPath(ctx, x, y + 6, w, h - 12, (h - 12) / 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#2dd4bf";
+    ctx.stroke();
+  }
+  ctx.font = `800 22px ${fonts.sans}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#7c81ff";
+  drawStyledText(ctx, creditText, x + w / 2, y + h / 2 + 1, "#ffffff", 5);
+  ctx.restore();
+}
+
+/**
+ * Renders the 1:1 maimai Score Hub B50 Card + Profile Nameplate + Comment Box + Credit Bar.
+ */
+function renderScoreHubBackdropContent(
+  ctx: SkinCanvasContext,
+  params: RenderClipBackdropParams,
+  metrics: SkinStageMetrics,
+  fonts: { sans: string; num: string },
+  t: B50ThemeConfig,
+): void {
+  const { entry, user, orderIndex, totalCount, coverImg, manifest, assets } = params;
+  const sh = manifest.scorehub ?? {};
+  const diffIdx = Math.max(0, Math.min(4, entry.chartIndex ?? 3));
+  const diff = resolveDiffMeta(diffIdx, manifest);
+  const sectionLabel = entry.section === "b15" ? "NEW B15" : "OLD B35";
+
+  // Subtle pastel outer glow behind the right circular chart stage
+  const stage = manifest.chartStage;
+  const stageCx = stage.x + stage.size / 2;
+  const stageCy = stage.y + stage.size / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(stageCx, stageCy, stage.size * 0.504, 0, Math.PI * 2);
+  ctx.shadowColor = "rgba(99, 102, 241, 0.35)";
+  ctx.shadowBlur = 28;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.lineWidth = 8;
+  ctx.stroke();
+  ctx.restore();
+
+  // 1. Top-Left 1:1 Score Hub Profile Nameplate (姓名框)
+  const plateX = sh.plateX ?? 48;
+  const plateY = sh.plateY ?? 38;
+  const plateScale = sh.plateScale ?? 1.03;
+  drawScoreHubNameplate(ctx, user, assets, fonts, plateX, plateY, plateScale);
+
+  // 2. Section & Rank Bar between Nameplate (bottom ~172) and B50 Card (top 244)
+  const stripX = 48;
+  const stripY = 190;
+  const stripW = 824;
+  ctx.save();
+  const drawTagPill = (px: number, text: string, bg: string, fg: string): number => {
+    ctx.font = `800 20px ${fonts.num}`;
+    const tw = ctx.measureText(text).width;
+    const pw = tw + 30;
+    const ph = 38;
+    roundRectPath(ctx, px, stripY, pw, ph, 19);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, px + 15, stripY + ph / 2 + 1);
+    return px + pw + 12;
+  };
+  let curX = stripX;
+  curX = drawTagPill(curX, `${sectionLabel}  #${entry.rank}`, metrics.accentColor, "#ffffff");
+  drawTagPill(
+    curX,
+    `${diff.label}  ${entry.detailLevel.toFixed(1)}`,
+    SCOREHUB_LEVEL_COLORS[diffIdx] ?? diff.bg,
+    diffIdx === 1 || diffIdx === 4 ? "#1e1b4b" : "#ffffff",
+  );
+
+  // Right-side B35+B15 & clip counter in crisp white-stroked dark indigo
+  ctx.font = `800 21px ${fonts.num}`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#1e1b4b";
+  drawStyledText(
+    ctx,
+    `B35 ${user.b35Sum} + B15 ${user.b15Sum}   ·   ${orderIndex} / ${totalCount}`,
+    stripX + stripW,
+    stripY + 19,
+    "rgba(255, 255, 255, 0.92)",
+    5,
+  );
+  ctx.restore();
+
+  // 3. Mid-Left 1:1 Scaled Score Hub B50 Card (264x109 * 3.12 = 824x340)
+  const cardX = sh.cardX ?? 48;
+  const cardY = sh.cardY ?? 244;
+  const cardScale = sh.cardScale ?? 3.12;
+  drawScoreHubB50Card(ctx, entry, coverImg, assets, fonts, cardX, cardY, cardScale, t.showDxScore !== false);
+
+  // 4. Bottom-Left Score Hub Frosted Comment & Song Metadata Card
+  const commentSlot = manifest.slots.commentBox ?? {};
+  if (commentSlot.visible !== false) {
+    const cX = commentSlot.x ?? 48;
+    const cY = commentSlot.y ?? 608;
+    const cW = commentSlot.width ?? 824;
+    const cH = commentSlot.height ?? 348;
+    const cR = commentSlot.radius ?? 22;
+
+    ctx.save();
+    roundRectPath(ctx, cX, cY, cW, cH, cR);
+    ctx.shadowColor = "rgba(30, 27, 75, 0.14)";
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 6;
+    ctx.fillStyle = commentSlot.bgColor || "rgba(255, 255, 255, 0.90)";
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRectPath(ctx, cX, cY, cW, cH, cR);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = commentSlot.borderColor || "rgba(124, 129, 255, 0.36)";
+    ctx.stroke();
+
+    // Left difficulty color strip
+    ctx.save();
+    roundRectPath(ctx, cX, cY, cW, cH, cR);
+    ctx.clip();
+    ctx.fillStyle = SCOREHUB_LEVEL_COLORS[diffIdx] ?? "#7c81ff";
+    ctx.fillRect(cX, cY, 8, cH);
+    ctx.restore();
+
+    // Compact metadata header strip inside card
+    const padL = cX + 28;
+    const innerW = cW - 52;
+    const metaY = cY + 20;
+    const drawMetaChip = (mx: number, label: string, val: string, maxW: number) => {
+      ctx.font = `700 13px ${fonts.num}`;
+      ctx.fillStyle = "#6366f1";
+      ctx.textBaseline = "top";
+      ctx.textAlign = "left";
+      ctx.fillText(label, mx, metaY);
+      ctx.font = `700 20px ${fonts.sans}`;
+      ctx.fillStyle = "#1e1b4b";
+      drawTruncatedText(ctx, val || "—", mx, metaY + 18, maxW);
+    };
+
+    const showCharter = t.showCharter !== false;
+    if (showCharter) {
+      drawMetaChip(padL, "ARTIST", entry.artist, 250);
+      drawMetaChip(padL + 266, "VERSION", entry.version, 210);
+      drawMetaChip(padL + 492, "BPM", String(entry.bpm), 92);
+      drawMetaChip(padL + 596, "NOTES DESIGNER", entry.charter, innerW - 596);
+    } else {
+      drawMetaChip(padL, "ARTIST", entry.artist, 340);
+      drawMetaChip(padL + 360, "VERSION", entry.version, 260);
+      drawMetaChip(padL + 640, "BPM", String(entry.bpm), innerW - 640);
+    }
+
+    // Subtle divider line
+    const divY = cY + 76;
+    ctx.fillStyle = "rgba(124, 129, 255, 0.22)";
+    ctx.fillRect(padL, divY, innerW, 2);
+
+    const hasComment = Boolean(entry.comment && entry.comment.trim());
+    const defaultFs = commentSlot.fontSize ?? 25;
+    const commentFs =
+      t.commentFontSize && t.commentFontSize !== DEFAULT_THEME.commentFontSize
+        ? Math.max(18, Math.min(34, t.commentFontSize))
+        : defaultFs;
+
+    if (hasComment && entry.comment) {
+      // Indigo vertical quote accent bar
+      roundRectPath(ctx, padL, divY + 20, 5, cH - 116, 3);
+      ctx.fillStyle = "#7c81ff";
+      ctx.fill();
+
+      ctx.font = `600 ${commentFs}px ${fonts.sans}`;
+      ctx.fillStyle = commentSlot.color || "#1e293b";
+      ctx.textBaseline = "top";
+      ctx.textAlign = "left";
+      const lineH = Math.round(commentFs + 11);
+      const maxLines = Math.max(1, Math.floor((cH - 116) / lineH));
+      const lines = wrapTextLines(ctx, entry.comment.trim(), innerW - 26, maxLines);
+      lines.forEach((line, i) => {
+        ctx.fillText(line, padL + 20, divY + 20 + i * lineH);
+      });
+    } else {
+      // Clean Score Hub stat summary when comment is empty
+      const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
+      const dxPct =
+        entry.dxScore != null && entry.dxScoreMax && entry.dxScoreMax > 0
+          ? `${((entry.dxScore / entry.dxScoreMax) * 100).toFixed(2)}%`
+          : "—";
+      const summaryRows = [
+        { k: "曲目", v: entry.title },
+        { k: "评级 / 单曲 Rating", v: `${getRankInfo(entry.achievement).label}  ·  ${entry.rating}  (${entry.detailLevel.toFixed(1)})` },
+        {
+          k: "DX 分数",
+          v:
+            entry.dxScore != null && entry.dxScoreMax != null
+              ? `${entry.dxScore} / ${entry.dxScoreMax} (${dxPct})  ${"★".repeat(stars)}${"☆".repeat(5 - stars)}`
+              : "—",
+        },
+        { k: "谱面编号", v: `#${entry.musicId}  ·  ${entry.type === "dx" ? "DX 谱面" : "标准谱面"}` },
+      ];
+      summaryRows.forEach((row, i) => {
+        const ry = divY + 22 + i * 60;
+        ctx.font = `700 15px ${fonts.sans}`;
+        ctx.fillStyle = "#64748b";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(row.k, padL, ry);
+        ctx.font = `700 22px ${fonts.sans}`;
+        ctx.fillStyle = "#1e1b4b";
+        drawTruncatedText(ctx, row.v, padL, ry + 20, innerW);
+      });
+    }
+
+    ctx.restore();
+  }
+
+  // 5. Official Score Hub `design.png` Credit Bar at bottom-left
+  const footerSlot = manifest.slots.footer ?? {};
+  if (footerSlot.visible !== false) {
+    const fX = footerSlot.x ?? 48;
+    const fY = footerSlot.y ?? 976;
+    const fW = footerSlot.maxWidth ?? 824;
+    drawScoreHubFooterBar(ctx, assets, fonts, fX, fY, fW, 74, "Generated by MaiScoreHub");
+  }
+}
+
+/**
  * Renders the authentic `Nick-bit233/mai-gen-videob50` content frame, AchievementBase sprite card,
  * stroked B15/B35 header, stroked "心得&感受" comment box, and footer in 1920x1080 base coords.
  */
@@ -740,7 +1574,6 @@ function renderMaigenBackdropContent(
   ctx.fillStyle = "#ffffff";
   drawStyledText(ctx, `${sectionTag} #${entry.rank}`, headerX, headerY, headerStroke, headerStrokeW);
 
-  // Subtle right-aligned sequence indicator on the same top line
   const seqLabel = `${orderIndex} / ${totalCount}`;
   ctx.font = `800 28px ${fonts.num}`;
   ctx.textAlign = "right";
@@ -760,7 +1593,6 @@ function renderMaigenBackdropContent(
   ctx.translate(mc.x, mc.y);
   ctx.scale(mc.scale, mc.scale);
 
-  // 3a. Card background (per-difficulty AchievementBase/{0..4}.png or crisp vector fallback)
   if (cardBgImg) {
     ctx.drawImage(cardBgImg, 0, 0, 1609, 504);
   } else {
@@ -775,7 +1607,7 @@ function renderMaigenBackdropContent(
     ctx.fill();
   }
 
-  // 3b. Song jacket inside the left square slot (exact coords: x=44, y=53, size=399x399)
+  // Jacket at (44, 53, 399x399)
   ctx.save();
   roundRectPath(ctx, 44, 53, 399, 399, 8);
   ctx.fillStyle = "#1e293b";
@@ -786,7 +1618,7 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  // 3c. Chart Type icon (`DX` / `STD`) at (1200, 75, 180x50)
+  // Chart Type (`DX` / `STD`) at (1200, 75, 180x50)
   const chartTypeCode = entry.type === "dx" ? "DX" : "STD";
   const typeImg = lookupBadgeImage(assets, chartTypeCode);
   if (typeImg) {
@@ -804,7 +1636,7 @@ function renderMaigenBackdropContent(
     ctx.restore();
   }
 
-  // 3d. Difficulty constant (`DsLoader`, exact ImageUtils.py coords: (1405, -55) scaled 1.5x)
+  // Difficulty constant (`DsLoader`) at (1405, -55) scaled 1.5x
   const dsStr = Number.isFinite(entry.detailLevel) ? entry.detailLevel.toFixed(1) : "0.0";
   const [dsInt, dsDec = "0"] = dsStr.split(".");
   const lvDigits = assets?.levelDigits;
@@ -848,7 +1680,7 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  // 3e. Song title centered at (1042, 165) inside dark-blue title bar (auto-shrink to fit)
+  // Song title centered at (1042, 165)
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -863,7 +1695,7 @@ function renderMaigenBackdropContent(
   drawTruncatedText(ctx, entry.title, 1042, 165, maxTitleW);
   ctx.restore();
 
-  // 3f. Achievement score (`AchievementLoader`, exact ImageUtils.py coords: (770, 245))
+  // Achievement score (`AchievementLoader`) at (770, 245)
   const achStr = (entry.achievement / 10000).toFixed(4);
   const [achInt, achDec = "0000"] = achStr.split(".");
   const achDigits = assets?.achievementDigits;
@@ -897,7 +1729,7 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  // 3g. Single Rating centered at (670, 458) inside bottom-left pill
+  // Single Rating centered at (670, 458)
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -906,7 +1738,7 @@ function renderMaigenBackdropContent(
   ctx.fillText(String(entry.rating), 670, 458);
   ctx.restore();
 
-  // 3h. DX Star icon at (820, 439, 45x45) + star count at (880, 458)
+  // DX Star icon at (820, 439, 45x45) + star count at (886, 458)
   const stars = getDxStars(entry.dxScore, entry.dxScoreMax);
   const starTier = getDxStarAssetTier(stars);
   const starImg = assets?.dxStars?.[starTier];
@@ -929,7 +1761,7 @@ function renderMaigenBackdropContent(
   ctx.fillText(String(stars), 886, 458);
   ctx.restore();
 
-  // 3i. FC / AP Combo Status at (960, 425, 70x70)
+  // FC / AP Combo Status at (960, 425, 70x70)
   const fcBadge = formatFcBadge(entry.fc);
   if (fcBadge) {
     const fcImg = lookupBadgeImage(assets, fcBadge.text);
@@ -950,7 +1782,7 @@ function renderMaigenBackdropContent(
     }
   }
 
-  // 3j. FS / FDX Sync Status at (1040, 425, 70x70)
+  // FS / FDX Sync Status at (1040, 425, 70x70)
   const fsBadge = formatFsBadge(entry.fs);
   if (fsBadge) {
     const fsImg = lookupBadgeImage(assets, fsBadge.text);
@@ -971,7 +1803,7 @@ function renderMaigenBackdropContent(
     }
   }
 
-  // 3k. Rank & optional DX Score badge in bottom-right area of the card (1145..1580)
+  // Rank & optional DX Score readout
   ctx.save();
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
@@ -988,9 +1820,9 @@ function renderMaigenBackdropContent(
   }
   ctx.restore();
 
-  ctx.restore(); // end AchievementBase local space
+  ctx.restore();
 
-  // 4. Player Comment inside "心得&感受" board (exact VideoUtils.py coords: x=1037, y=583)
+  // 4. Player Comment inside "心得&感受" board
   const commentSlot = manifest.slots.commentBox ?? {};
   if (commentSlot.visible !== false) {
     const cX = commentSlot.x ?? 1037;
@@ -1020,14 +1852,12 @@ function renderMaigenBackdropContent(
         drawStyledText(ctx, line, cX, cY + i * lineH, strokeCol, strokeW);
       });
 
-      // Compact song metadata along the bottom edge of the board
       const metaParts = [entry.artist, entry.version, `BPM ${entry.bpm}`];
       if (t.showCharter !== false && entry.charter) metaParts.push(`谱师: ${entry.charter}`);
       ctx.font = `700 20px ${fonts.sans}`;
       ctx.fillStyle = "rgba(226, 232, 240, 0.95)";
       drawTruncatedText(ctx, metaParts.filter(Boolean).join("  ·  "), cX, cY + cH - 26, cW, strokeCol, 3.5);
     } else {
-      // Clean default info block inside "心得&感受" when user left comment blank
       ctx.font = `700 ${commentFs}px ${fonts.sans}`;
       const infoLines = [
         `曲师：${entry.artist || "—"}`,
@@ -1109,7 +1939,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
 
   // 1. Background layer (gradient / image / jacket-blur)
   const bgStops = manifest.background.gradientStops ?? ["#0b1020", "#111827", "#090d16"];
-  const bgGrad = ctx.createLinearGradient(0, 0, baseW, baseH);
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, baseH);
   bgGrad.addColorStop(0, bgStops[0]);
   bgGrad.addColorStop(0.5, bgStops[1]);
   bgGrad.addColorStop(1, bgStops[2]);
@@ -1146,7 +1976,7 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     }
   }
 
-  // Vignette gradient (can be disabled for bright pastel skins like maigen-prism)
+  // Vignette gradient (disabled for bright pastel skins like maigen-prism & scorehub-card)
   if (manifest.background.vignetteEnabled !== false) {
     const vigStops = manifest.background.vignetteStops ?? [
       "rgba(7, 10, 19, 0.85)",
@@ -1177,14 +2007,20 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   ctx.fill();
   ctx.restore();
 
-  // Branch to iconic mai-gen-videob50 layout when `layoutPreset === "maigen"`
+  // Branch by layoutPreset
   if (manifest.layoutPreset === "maigen") {
     renderMaigenBackdropContent(ctx, params, metrics, fonts, t);
     ctx.restore();
     return metrics;
   }
 
-  // Optional mid-layer content frame for classic skins too
+  if (manifest.layoutPreset === "scorehub") {
+    renderScoreHubBackdropContent(ctx, params, metrics, fonts, t);
+    ctx.restore();
+    return metrics;
+  }
+
+  // Classic declarative layout (for custom third-party `.zip` skins)
   if (isDrawableReady(assets?.contentFrameImage)) {
     ctx.save();
     ctx.drawImage(assets.contentFrameImage, 0, 0, baseW, baseH);
@@ -1201,7 +2037,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   const sectionLabel = entry.section === "b15" ? "NEW B15" : "OLD B35";
   const hasComment = Boolean(entry.comment && entry.comment.trim());
 
-  // 3. Top badge pills
   const topSlot = { ...DEFAULT_SLOTS.topBadges, ...(slots.topBadges ?? {}) };
   if (topSlot.visible !== false) {
     ctx.save();
@@ -1252,7 +2087,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.restore();
   }
 
-  // 4. Jacket card + optional jacket_frame.png
   const jacketSlot = { ...DEFAULT_SLOTS.jacket, ...(slots.jacket ?? {}) };
   const jacketX = jacketSlot.x ?? 64;
   const jacketY = jacketSlot.y ?? 118;
@@ -1298,7 +2132,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     }
   }
 
-  // 5. Metadata column
   const metaSlot = { ...DEFAULT_SLOTS.meta, ...(slots.meta ?? {}) };
   if (metaSlot.visible !== false) {
     const metaX = metaSlot.x ?? jacketX + jacketSize + 28;
@@ -1326,7 +2159,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.restore();
   }
 
-  // 6. Song Title & Artist
   const titleSlot = { ...DEFAULT_SLOTS.title, ...(slots.title ?? {}) };
   if (titleSlot.visible !== false) {
     ctx.save();
@@ -1363,7 +2195,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.restore();
   }
 
-  // 7. Score Card (supports per-difficulty cardBgByDifficulty or cardBgImage or vector glass)
   const cardSlot = { ...DEFAULT_SLOTS.scoreCard, ...(slots.scoreCard ?? {}) };
   const cardX = cardSlot.x ?? 64;
   const cardY = cardSlot.y ?? 496;
@@ -1394,12 +2225,10 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.strokeStyle = cardBorder;
     ctx.stroke();
 
-    // Difficulty color accent strip on left edge
     roundRectPath(ctx, cardX, cardY, 8, cardH, 4);
     ctx.fillStyle = diff.bg;
     ctx.fill();
 
-    // Achievement score
     const achSlot = { ...DEFAULT_SLOTS.achievement, ...(slots.achievement ?? {}) };
     if (achSlot.visible !== false) {
       ctx.textBaseline = "top";
@@ -1416,7 +2245,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       );
     }
 
-    // Rank badge (custom image with vector fallback)
     const rankSlot = { ...DEFAULT_SLOTS.rankBadge, ...(slots.rankBadge ?? {}) };
     if (rankSlot.visible !== false) {
       const rankBadgeImg = lookupBadgeImage(assets, rankInfo.label);
@@ -1435,12 +2263,10 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       }
     }
 
-    // Card divider
     const divY = cardY + 102;
     ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
     ctx.fillRect(cardX + 32, divY, cardW - 60, 2);
 
-    // Single Rating
     const ratingSlot = { ...DEFAULT_SLOTS.rating, ...(slots.rating ?? {}) };
     if (ratingSlot.visible !== false) {
       const rx = ratingSlot.x ?? cardX + 32;
@@ -1454,7 +2280,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       drawStyledText(ctx, String(entry.rating), rx, ry + 22, ratingSlot.strokeColor, ratingSlot.strokeWidth);
     }
 
-    // DX Score + Stars
     const dxSlot = { ...DEFAULT_SLOTS.dxScore, ...(slots.dxScore ?? {}) };
     if (t.showDxScore !== false && dxSlot.visible !== false) {
       const dxX = dxSlot.x ?? cardX + 220;
@@ -1481,7 +2306,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
       }
     }
 
-    // Status Badges (FS / FC) — custom image with crisp vector fallback
     const statusSlot = { ...DEFAULT_SLOTS.statusBadges, ...(slots.statusBadges ?? {}) };
     if (statusSlot.visible !== false) {
       let badgeRightX = statusSlot.x ?? cardX + cardW - 28;
@@ -1524,7 +2348,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.restore();
   }
 
-  // 8. Optional Wrapped Multi-Line Comment Box
   const commentSlot = { ...DEFAULT_SLOTS.commentBox, ...(slots.commentBox ?? {}) };
   if (hasComment && entry.comment && commentSlot.visible !== false) {
     const cX = commentSlot.x ?? 64;
@@ -1550,7 +2373,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.strokeStyle = commentBorder;
     ctx.stroke();
 
-    // Accent left quote bar
     roundRectPath(ctx, cX + 16, cY + 16, 4, Math.max(16, cH - 32), 2);
     ctx.fillStyle = metrics.accentColor;
     ctx.fill();
@@ -1574,7 +2396,6 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
     ctx.restore();
   }
 
-  // 9. Footer watermark
   const footerSlot = { ...DEFAULT_SLOTS.footer, ...(slots.footer ?? {}) };
   if (footerSlot.visible !== false) {
     const fX = footerSlot.x ?? 64;
@@ -1639,7 +2460,6 @@ export function renderClipForeground(ctx: SkinCanvasContext, params: RenderClipF
   ctx.save();
   ctx.scale(metrics.scaleX, metrics.scaleY);
 
-  // 1. Stage ring stroke
   const ringWidth = stage.ringWidth ?? 3;
   if (drawStageRing && ringWidth > 0) {
     const cx = stage.x + stage.size / 2;
@@ -1658,7 +2478,6 @@ export function renderClipForeground(ctx: SkinCanvasContext, params: RenderClipF
     ctx.restore();
   }
 
-  // 2. Optional stage_bezel.png
   if (isDrawableReady(assets?.stageBezelImage)) {
     const pad = stage.bezelPadding ?? 24;
     ctx.save();
@@ -1672,14 +2491,12 @@ export function renderClipForeground(ctx: SkinCanvasContext, params: RenderClipF
     ctx.restore();
   }
 
-  // 3. Optional frame_overlay.png
   if (isDrawableReady(assets?.overlayImage)) {
     ctx.save();
     ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
     ctx.restore();
   }
 
-  // 4. Progress bar
   const pbSlot = { ...DEFAULT_SLOTS.progressBar, ...(manifest.slots.progressBar ?? {}) };
   if (t.showProgressBar !== false && pbSlot.visible !== false) {
     const barH = Math.max(4, pbSlot.height ?? 6);
@@ -1723,10 +2540,10 @@ export interface RenderSlideFrameParams {
 }
 
 /**
- * Renders an OP or ED slide card.
- * When `assets.introBgImage` or `layoutPreset === "maigen"` is active, renders the authentic
- * mai-gen-videob50 OP/ED style (pastel background + intro_base_maimai_prism.png + stroked text).
- * Otherwise renders the classic 50-jacket mosaic + glass card.
+ * Renders an OP or ED slide card matching the active skin's `layoutPreset`:
+ * - `"maigen"`: mai-gen-videob50 PRiSM sky + intro_base_maimai_prism.png + stroked text
+ * - `"scorehub"`: Score Hub pastel sky + 1:1 Profile Nameplate + frosted showcase card + design.png credit bar
+ * - `"classic"`: 50-jacket mosaic + dark glass card (for custom third-party skins)
  */
 export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFrameParams): void {
   const { data, width, height, manifest, assets, covers, slide, kind = "op" } = params;
@@ -1743,12 +2560,148 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   ctx.scale(sx, sy);
 
   // Base gradient
-  const bg = ctx.createLinearGradient(0, 0, baseW, baseH);
+  const bg = ctx.createLinearGradient(0, 0, 0, baseH);
   bg.addColorStop(0, bgStops[0]);
   bg.addColorStop(0.5, bgStops[1]);
   bg.addColorStop(1, bgStops[2]);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, baseW, baseH);
+
+  // Score Hub Nameplate OP / ED slide mode
+  if (manifest.layoutPreset === "scorehub") {
+    if (isDrawableReady(assets?.bgImage)) {
+      ctx.save();
+      drawCoverImage(ctx, assets.bgImage, baseW, baseH, 1.0);
+      ctx.restore();
+    }
+
+    // Centered 1:1 Score Hub Profile Nameplate (800x130 * 1.35 = 1080x176)
+    drawScoreHubNameplate(ctx, data.user, assets, fonts, 420, 102, 1.35);
+
+    // Centered Frosted Score Hub Showcase Card (1080x530)
+    const boxX = 420;
+    const boxY = 316;
+    const boxW = 1080;
+    const boxH = 530;
+
+    ctx.save();
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
+    ctx.shadowColor = "rgba(30, 27, 75, 0.16)";
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.90)";
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(124, 129, 255, 0.42)";
+    ctx.stroke();
+
+    // Top rainbow accent ribbon inside card
+    ctx.save();
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 28);
+    ctx.clip();
+    const rib = ctx.createLinearGradient(boxX, boxY, boxX + boxW, boxY);
+    rib.addColorStop(0, "#7c81ff");
+    rib.addColorStop(0.35, "#38bdf8");
+    rib.addColorStop(0.68, "#34d399");
+    rib.addColorStop(1, "#f472b6");
+    ctx.fillStyle = rib;
+    ctx.fillRect(boxX, boxY, boxW, 8);
+    ctx.restore();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    if (!slide) {
+      ctx.font = `800 26px ${fonts.num}`;
+      ctx.fillStyle = "#6366f1";
+      ctx.fillText("MAIMAI DX  ·  BEST 50 SHOWCASE", baseW / 2, boxY + 46);
+
+      ctx.font = `900 72px ${fonts.sans}`;
+      ctx.fillStyle = "#1e1b4b";
+      drawTruncatedText(ctx, data.user.displayName, baseW / 2, boxY + 100, boxW - 100);
+
+      if (data.user.title) {
+        ctx.font = `700 26px ${fonts.sans}`;
+        ctx.fillStyle = "#7c3aed";
+        drawTruncatedText(ctx, `「${data.user.title}」`, baseW / 2, boxY + 196, boxW - 120);
+      }
+
+      const rGrad = ctx.createLinearGradient(baseW / 2 - 260, 0, baseW / 2 + 260, 0);
+      rGrad.addColorStop(0, "#ec4899");
+      rGrad.addColorStop(0.35, "#8b5cf6");
+      rGrad.addColorStop(0.7, "#3b82f6");
+      rGrad.addColorStop(1, "#10b981");
+      ctx.font = `900 62px ${fonts.num}`;
+      ctx.fillStyle = rGrad;
+      ctx.fillText(`DX RATING  ${data.user.rating}`, baseW / 2, boxY + 262);
+
+      // B35 / B15 / Date pills
+      ctx.font = `800 26px ${fonts.num}`;
+      ctx.fillStyle = "#334155";
+      ctx.fillText(
+        `OLD B35: ${data.user.b35Sum}   |   NEW B15: ${data.user.b15Sum}   |   ${data.generatedAt.slice(0, 10)}`,
+        baseW / 2,
+        boxY + 362,
+      );
+
+      ctx.font = `600 20px ${fonts.sans}`;
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(
+        "maimai Score Hub  ·  1:1 B50 Card & Nameplate Video Edition",
+        baseW / 2,
+        boxY + 448,
+      );
+    } else {
+      ctx.font = `800 24px ${fonts.num}`;
+      ctx.fillStyle = kind === "op" ? "#6366f1" : "#ec4899";
+      ctx.fillText(kind === "op" ? "MAIMAI DX  ·  BEST 50" : "THANKS FOR WATCHING", baseW / 2, boxY + 44);
+
+      ctx.font = `900 58px ${fonts.sans}`;
+      ctx.fillStyle = "#1e1b4b";
+      drawTruncatedText(ctx, slide.title || data.user.displayName, baseW / 2, boxY + 96, boxW - 100);
+
+      if (slide.subtitle) {
+        ctx.font = `700 30px ${fonts.sans}`;
+        ctx.fillStyle = "#6366f1";
+        drawTruncatedText(ctx, slide.subtitle, baseW / 2, boxY + 180, boxW - 120);
+      }
+
+      if (slide.body) {
+        ctx.font = `600 30px ${fonts.sans}`;
+        ctx.fillStyle = "#334155";
+        const lines = wrapTextLines(ctx, slide.body, boxW - 140, 6);
+        const startY = boxY + (slide.subtitle ? 246 : 204);
+        lines.forEach((line, i) => {
+          ctx.fillText(line, baseW / 2, startY + i * 44);
+        });
+      }
+
+      ctx.font = `700 21px ${fonts.num}`;
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(
+        `${data.user.displayName}  ·  DX Rating ${data.user.rating}  (B35 ${data.user.b35Sum} + B15 ${data.user.b15Sum})`,
+        baseW / 2,
+        boxY + boxH - 48,
+      );
+    }
+    ctx.restore();
+
+    // Official Score Hub footer bar centered at bottom
+    drawScoreHubFooterBar(ctx, assets, fonts, 560, 896, 800, 74, "Generated by MaiScoreHub");
+
+    if (isDrawableReady(assets?.overlayImage)) {
+      ctx.save();
+      ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
 
   // Authentic mai-gen-videob50 OP/ED slide mode
   if (manifest.layoutPreset === "maigen" || isDrawableReady(assets?.introBgImage)) {
@@ -1764,7 +2717,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
       ctx.drawImage(assets.introBgImage, 0, 0, baseW, baseH);
       ctx.restore();
     } else {
-      // Crisp pastel frame fallback if introBgImage hasn't loaded yet
       ctx.save();
       roundRectPath(ctx, 175, 100, 1570, 880, 28);
       ctx.fillStyle = "rgba(210, 250, 245, 0.86)";
@@ -1824,7 +2776,7 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
       ctx.fillStyle = "#f1f5f9";
       drawStyledText(
         ctx,
-        "Powered by maimai Score Hub  &  mai-gen-videob50 PRiSM Skin",
+        `Powered by maimai Score Hub  &  ${manifest.name}`,
         baseW / 2,
         742,
         strokeColor,
@@ -1886,7 +2838,7 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
     return;
   }
 
-  // Classic OP/ED slide mode
+  // Classic OP/ED slide mode (custom third-party skins)
   const cardBg = colors.cardBg || "rgba(15, 23, 42, 0.78)";
   const cardBorder = colors.cardBorder || "rgba(255, 255, 255, 0.14)";
 
@@ -1897,7 +2849,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
     ctx.restore();
   }
 
-  // Optional 50-jacket mosaic
   if (covers && covers.size > 0) {
     const allEntries = [...data.b15, ...data.b35];
     const cols = 10;
@@ -1926,7 +2877,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
     ctx.restore();
   }
 
-  // Radial vignette
   const rad = ctx.createRadialGradient(
     baseW / 2,
     baseH / 2,
@@ -1940,7 +2890,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, baseW, baseH);
 
-  // Center card
   const boxW = 1180;
   const boxH = 560;
   const boxX = Math.round((baseW - boxW) / 2);
@@ -2039,7 +2988,6 @@ export function renderSlideFrame(ctx: SkinCanvasContext, params: RenderSlideFram
   }
   ctx.restore();
 
-  // Optional top-level frame_overlay.png on slides too
   if (isDrawableReady(assets?.overlayImage)) {
     ctx.save();
     ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);

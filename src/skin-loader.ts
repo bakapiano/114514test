@@ -189,12 +189,13 @@ async function hydrateSkinFromReader(
   if (jacketFrameImg) assets.jacketFrameImage = jacketFrameImg;
   if (stageBezelImg) assets.stageBezelImage = stageBezelImg;
 
-  // 2. Load per-difficulty card backgrounds, DX stars, achievement digits, and level digits (maigen-prism & custom skins)
+  // 2. Load per-difficulty card backgrounds, DX stars, achievement digits, and level digits (maigen-prism)
   const mc = manifest.maigenCard;
-  if (mc?.cardBgByDifficulty) {
+  const cardBgSources = mc?.cardBgByDifficulty ?? manifest.scorehub?.cardBgByDifficulty;
+  if (cardBgSources) {
     const map: Record<string, SkinDrawableImage> = {};
     await Promise.all(
-      Object.entries(mc.cardBgByDifficulty).map(async ([key, relPath]) => {
+      Object.entries(cardBgSources).map(async ([key, relPath]) => {
         const img = await loadOptionalImage(reader, relPath);
         if (img) map[key] = img;
       }),
@@ -211,6 +212,61 @@ async function hydrateSkinFromReader(
       }),
     );
     if (Object.keys(stars).length > 0) assets.dxStars = stars;
+  }
+
+  // 2b. Load Score Hub 1:1 nameplate, rating bars, rating digits, and DX star gauges
+  const sh = manifest.scorehub;
+  if (sh) {
+    const [plateImg, avatarImg, nameBgImg, shougouImg, classRankImg, designBarImg] = await Promise.all([
+      loadOptionalImage(reader, sh.plateImage),
+      loadOptionalImage(reader, sh.avatarPlaceholderImage),
+      loadOptionalImage(reader, sh.nameBgImage),
+      loadOptionalImage(reader, sh.shougouImage),
+      loadOptionalImage(reader, sh.classRankImage),
+      loadOptionalImage(reader, sh.designBarImage),
+    ]);
+    if (plateImg) assets.plateImage = plateImg;
+    if (avatarImg) assets.avatarPlaceholderImage = avatarImg;
+    if (nameBgImg) assets.nameBgImage = nameBgImg;
+    if (shougouImg) assets.shougouImage = shougouImg;
+    if (classRankImg) assets.classRankImage = classRankImg;
+    if (designBarImg) assets.designBarImage = designBarImg;
+
+    if (sh.ratingBarDir) {
+      const dir = sh.ratingBarDir.replace(/\/+$/, "");
+      const bars: Record<string, SkinDrawableImage> = {};
+      await Promise.all(
+        Array.from({ length: 11 }, (_, idx) => String(idx + 1).padStart(2, "0")).map(async (k) => {
+          const img = await loadOptionalImage(reader, `${dir}/${k}.png`);
+          if (img) bars[k] = img;
+        }),
+      );
+      if (Object.keys(bars).length > 0) assets.ratingBars = bars;
+    }
+
+    if (sh.ratingDigitDir) {
+      const dir = sh.ratingDigitDir.replace(/\/+$/, "");
+      const digits: Record<string, SkinDrawableImage> = {};
+      await Promise.all(
+        ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].map(async (d) => {
+          const img = await loadOptionalImage(reader, `${dir}/${d}.png`);
+          if (img) digits[d] = img;
+        }),
+      );
+      if (Object.keys(digits).length > 0) assets.ratingDigits = digits;
+    }
+
+    if (sh.dxStarDir) {
+      const dir = sh.dxStarDir.replace(/\/+$/, "");
+      const stars: Record<string, SkinDrawableImage> = { ...(assets.dxStars ?? {}) };
+      await Promise.all(
+        ["1", "2", "3", "4", "5"].map(async (s) => {
+          const img = await loadOptionalImage(reader, `${dir}/${s}.png`);
+          if (img) stars[s] = img;
+        }),
+      );
+      if (Object.keys(stars).length > 0) assets.dxStars = stars;
+    }
   }
 
   if (mc?.achievementNumberDir) {
@@ -336,7 +392,7 @@ export interface LoadSkinOptions {
  */
 export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSkin> {
   const assetRoot = opts.assetRoot ? resolve(opts.assetRoot) : process.cwd();
-  const fallbackPreset = opts.skin?.id || opts.theme?.preset || "dark-neon";
+  const fallbackPreset = opts.skin?.id || opts.theme?.preset || "maigen-prism";
   const skin = opts.skin;
 
   // 1. Local path (folder or .zip)
@@ -372,14 +428,18 @@ export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSk
     }
   }
 
-  // 3 & 4. Built-in folder under skins/<id>/
-  const skinId = (skin?.id || opts.theme?.preset || "dark-neon").trim();
+  // 3 & 4. Built-in folder under skins/<id>/ (gracefully falls back to skins/maigen-prism/ for legacy IDs)
+  const skinId = (skin?.id || opts.theme?.preset || "maigen-prism").trim();
   const safeId = skinId.replace(/[^a-zA-Z0-9_-]/g, "");
   if (safeId) {
     const builtinDir = join(assetRoot, "skins", safeId);
     if (existsSync(join(builtinDir, "skin.json"))) {
       return hydrateSkinFromReader(createDirReader(builtinDir), safeId, `builtin:${safeId}`);
     }
+  }
+  const defaultBuiltinDir = join(assetRoot, "skins", "maigen-prism");
+  if (existsSync(join(defaultBuiltinDir, "skin.json"))) {
+    return hydrateSkinFromReader(createDirReader(defaultBuiltinDir), "maigen-prism", `builtin:maigen-prism(fallback:${safeId || "default"})`);
   }
 
   // 5. Pure in-memory fallback (guarantees zero failures even if skins/ dir is absent)

@@ -63,7 +63,7 @@ node desktop/server.mjs --port 9075
 
 ---
 
-## Tauri v2 原生桌面打包与 Windows 便携版 `.zip`（`desktop/src-tauri/`）
+## Tauri v2 原生桌面打包与 Windows 分发包（`desktop/src-tauri/`）
 
 已提供完整的 Tauri v2 工程脚手架，启动后会自动拉起 `server.mjs` 并将系统原生 WebView2 / WKWebView 导航到本地回环地址：
 
@@ -71,11 +71,13 @@ node desktop/server.mjs --port 9075
 cd desktop
 npm install
 npm run tauri:dev       # 启动原生桌面开发窗口
-npm run tauri:build     # 打包为本机安装包 (.msi / .exe / .dmg)
-npm run build:portable  # 构建 100% 独立 Windows x64 便携版 .zip（内置 Node 22 + 精简静态 FFmpeg + 引擎 + 皮肤，解压即用）
+npm run tauri:build     # 打包轻量原生外壳 (.msi / .exe / .dmg)
+npm run build:portable  # 一键构建 100% 自包含 Windows x64 便携版 .zip + 标准向导安装版 setup.exe
 ```
 
-> 便携版 `.zip` 产物位于 `desktop/dist-portable/maimai-b50-video-studio-win64-portable.zip`（约 58 MiB，目标 Windows 10/11 电脑无需预装 Node / FFmpeg / Git，也无需登录 GitHub）。如 `desktop/.cache/ffmpeg-slim-win64.exe` 存在（可从仓库 `ffmpeg-slim-v1` Release 下载），打包脚本会自动优先内置该 5.71 MiB 静态 FFmpeg。
+`npm run build:portable` 会在 `desktop/dist-portable/` 下同时产出两份 **零依赖、免 GitHub** 分发包（自动优先内置 `desktop/.cache/ffmpeg-slim-win64.exe` 5.71 MiB 静态 FFmpeg）：
+1. **`maimai-b50-video-studio-win64-portable.zip`**（便携解压即用，视频默认输出至同目录 `output/`）；
+2. **`maimai-b50-video-studio-win64-setup.exe`**（标准 Per-User NSIS 安装向导，免 UAC，安装至 `%LOCALAPPDATA%\Programs\maimai B50 Video Studio`，自动创建桌面/开始菜单快捷方式与标准卸载项，视频默认输出至 `%USERPROFILE%\Videos\maimai-b50-video-studio`）。
 
 ---
 
