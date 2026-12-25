@@ -1,0 +1,244 @@
+name: Build Slim Static FFmpeg (Win64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_tag:
+        description: "FFmpeg git tag to build"
+        required: false
+        default: "n7.1.6"
+      nv_codec_headers_tag:
+        description: "nv-codec-headers git tag (n12.1.14.0 supports broad NVIDIA drivers >= 531.61)"
+        required: false
+        default: "n12.1.14.0"
+      release_tag:
+        description: "GitHub Release tag to publish ffmpeg-slim-win64.exe"
+        required: false
+        default: "ffmpeg-slim-v1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: ubuntu-latest
+    env:
+      PREFIX: /tmp/ffmpeg-slim-prefix
+      BUILD_ROOT: /tmp/ffmpeg-slim-build
+      FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.6' }}
+      NV_HEADERS_TAG: ${{ inputs.nv_codec_headers_tag || 'n12.1.14.0' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v1' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 cross-compilation toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mingw-w64 \
+            nasm \
+            yasm \
+            pkg-config \
+            make \
+            git \
+            curl \
+            xz-utils \
+            ca-certificates
+
+          # Prefer win32 threading model for mingw-w64 so libgcc does not drag in libwinpthread-1.dll
+          if [ -x /usr/bin/x86_64-w64-mingw32-gcc-win32 ]; then
+            sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-win32
+          fi
+          if [ -x /usr/bin/x86_64-w64-mingw32-g++-win32 ]; then
+            sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-win32
+          fi
+
+          x86_64-w64-mingw32-gcc --version
+          nasm --version
+          mkdir -p "$PREFIX" "$BUILD_ROOT"
+
+      - name: Build static libx264 (8-bit, win32thread)
+        run: |
+          cd "$BUILD_ROOT"
+          if ! git clone --depth 1 --branch stable https://code.videolan.org/videolan/x264.git x264; then
+            git clone --depth 1 --branch stable https://github.com/mirror/x264.git x264
+          fi
+          cd x264
+          ./configure \
+            --prefix="$PREFIX" \
+            --host=x86_64-w64-mingw32 \
+            --cross-prefix=x86_64-w64-mingw32- \
+            --enable-static \
+            --disable-shared \
+            --disable-cli \
+            --disable-opencl \
+            --disable-avs \
+            --disable-swscale \
+            --disable-lavf \
+            --disable-ffms \
+            --disable-gpac \
+            --disable-lsmash \
+            --enable-win32thread \
+            --bit-depth=8 \
+            --enable-strip
+          make -j"$(nproc)"
+          make install
+          PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --cflags --libs --static x264
+
+      - name: Install nv-codec-headers
+        run: |
+          cd "$BUILD_ROOT"
+          git clone --depth 1 --branch "$NV_HEADERS_TAG" https://github.com/FFmpeg/nv-codec-headers.git nv-codec-headers
+          make -C nv-codec-headers PREFIX="$PREFIX" install
+          PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --modversion ffnvcodec
+
+      - name: Configure and build slim static FFmpeg
+        run: |
+          cd "$BUILD_ROOT"
+          git clone --depth 1 --branch "$FFMPEG_TAG" https://github.com/FFmpeg/FFmpeg.git ffmpeg
+          cd ffmpeg
+
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          ./configure \
+            --prefix="$PREFIX" \
+            --arch=x86_64 \
+            --target-os=mingw32 \
+            --cross-prefix=x86_64-w64-mingw32- \
+            --pkg-config=pkg-config \
+            --pkg-config-flags="--static" \
+            --enable-static \
+            --disable-shared \
+            --extra-cflags="-I$PREFIX/include -O3" \
+            --extra-ldflags="-L$PREFIX/lib -static -static-libgcc -static-libstdc++" \
+            --disable-everything \
+            --disable-doc \
+            --disable-debug \
+            --disable-programs \
+            --enable-ffmpeg \
+            --disable-network \
+            --disable-autodetect \
+            --disable-pthreads \
+            --enable-w32threads \
+            --enable-gpl \
+            --enable-libx264 \
+            --enable-ffnvcodec \
+            --enable-nvenc \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=rawvideo,pcm_f32le,mp3,wav,mov,concat \
+            --enable-indev=lavfi \
+            --enable-muxer=mp4,pcm_f32le,null \
+            --enable-decoder=rawvideo,pcm_f32le,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f64le,mp3,mp3float,aac,h264 \
+            --enable-encoder=libx264,h264_nvenc,aac,pcm_f32le \
+            --enable-parser=mpegaudio,aac,h264 \
+            --enable-bsf=aac_adtstoasc,h264_mp4toannexb,extract_extradata,null \
+            --enable-filter=color,format,scale,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink,copy,acopy,fps,setpts,asetpts,trim,atrim
+
+          # Verify required components are actually enabled before compiling
+          for sym in \
+            CONFIG_LIBX264_ENCODER \
+            CONFIG_H264_NVENC_ENCODER \
+            CONFIG_AAC_ENCODER \
+            CONFIG_PCM_F32LE_ENCODER \
+            CONFIG_LAVFI_INDEV \
+            CONFIG_MP4_MUXER \
+            CONFIG_PCM_F32LE_MUXER \
+            CONFIG_NULL_MUXER \
+            CONFIG_RAWVIDEO_DEMUXER \
+            CONFIG_PCM_F32LE_DEMUXER \
+            CONFIG_MP3_DEMUXER \
+            CONFIG_WAV_DEMUXER \
+            CONFIG_MOV_DEMUXER \
+            CONFIG_CONCAT_DEMUXER \
+            CONFIG_COLOR_FILTER \
+            CONFIG_SCALE_FILTER \
+            CONFIG_ARESAMPLE_FILTER \
+            CONFIG_W32THREADS; do
+            if ! grep -Eq "^#define ${sym} 1$" config_components.h config.h; then
+              echo "ERROR: Required FFmpeg component ${sym} is NOT enabled!"
+              exit 1
+            fi
+          done
+          echo "All required FFmpeg components verified enabled."
+
+          make -j"$(nproc)" ffmpeg.exe
+          x86_64-w64-mingw32-strip --strip-all ffmpeg.exe
+
+          mkdir -p "$BUILD_ROOT/out"
+          cp ffmpeg.exe "$BUILD_ROOT/out/ffmpeg-slim-win64.exe"
+
+      - name: Verify binary size, static linkage, and DLL imports
+        run: |
+          BIN="$BUILD_ROOT/out/ffmpeg-slim-win64.exe"
+          ls -lh "$BIN"
+          BYTES=$(stat -c%s "$BIN")
+          MIB=$(awk "BEGIN { printf \"%.2f\", $BYTES / (1024 * 1024) }")
+          echo "Uncompressed size: ${BYTES} bytes (${MIB} MiB)"
+
+          echo "=== Imported DLLs ==="
+          DLLS=$(x86_64-w64-mingw32-objdump -p "$BIN" | awk '/DLL Name:/ { print $3 }')
+          echo "$DLLS"
+
+          # Fail if any non-system MinGW/third-party DLL is imported
+          ALLOWED_RE='^(kernel32|msvcrt|user32|ws2_32|advapi32|ole32|bcrypt|shell32|gdi32|shlwapi|winmm|secur32|crypt32|ntdll|rpcrt4|psapi|avicap32|mfplat)\.dll$'
+          BAD=0
+          while IFS= read -r dll; do
+            [ -z "$dll" ] && continue
+            LOWER=$(echo "$dll" | tr '[:upper:]' '[:lower:]')
+            if ! echo "$LOWER" | grep -Eq "$ALLOWED_RE"; then
+              echo "ERROR: Unexpected non-system DLL import: $dll"
+              BAD=1
+            fi
+          done <<< "$DLLS"
+          if [ "$BAD" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Static linkage verified: ONLY standard Windows system DLLs imported."
+
+          # Check LZMA compressed size estimate
+          xz -9 --stdout "$BIN" > /tmp/ffmpeg-slim-win64.exe.xz
+          XZ_BYTES=$(stat -c%s /tmp/ffmpeg-slim-win64.exe.xz)
+          XZ_MIB=$(awk "BEGIN { printf \"%.2f\", $XZ_BYTES / (1024 * 1024) }")
+          echo "LZMA (-9) compressed size: ${XZ_BYTES} bytes (${XZ_MIB} MiB)"
+
+          (cd "$BUILD_ROOT/out" && sha256sum ffmpeg-slim-win64.exe > ffmpeg-slim-win64.sha256)
+          cat "$BUILD_ROOT/out/ffmpeg-slim-win64.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-slim-win64
+          path: |
+            /tmp/ffmpeg-slim-build/out/ffmpeg-slim-win64.exe
+            /tmp/ffmpeg-slim-build/out/ffmpeg-slim-win64.sha256
+          retention-days: 30
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BIN="$BUILD_ROOT/out/ffmpeg-slim-win64.exe"
+          SHA="$BUILD_ROOT/out/ffmpeg-slim-win64.sha256"
+          BYTES=$(stat -c%s "$BIN")
+          MIB=$(awk "BEGIN { printf \"%.2f\", $BYTES / (1024 * 1024) }")
+          NOTES=$(cat <<EOF
+          Ultra-slim statically-linked Windows x64 FFmpeg for maimai B50 Video Studio.
+
+          - **FFmpeg**: \`${FFMPEG_TAG}\`
+          - **nv-codec-headers**: \`${NV_HEADERS_TAG}\`
+          - **libx264**: stable (8-bit, win32thread, static)
+          - **Size**: ${MIB} MiB (${BYTES} bytes)
+          - **Encoders**: \`libx264\`, \`h264_nvenc\`, \`aac\`, \`pcm_f32le\`
+          - **Runtime DLLs**: Windows system DLLs only (zero MinGW/pthread DLLs)
+          EOF
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$BIN" "$SHA" --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" "$BIN" "$SHA" \
+              --title "Slim Static FFmpeg Win64 (${RELEASE_TAG})" \
+              --notes "$NOTES"
+          fi
