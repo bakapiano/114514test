@@ -10,6 +10,7 @@ export default defineConfig({
       "@engine": resolve(__dirname, "../vendor/maimai-chart-engine/src/index.ts"),
       "@shared-types": resolve(__dirname, "../src/types.ts"),
       "@shared-highlight": resolve(__dirname, "../src/highlight.ts"),
+      "ts-pattern": resolve(__dirname, "node_modules/ts-pattern"),
     },
   },
   server: {

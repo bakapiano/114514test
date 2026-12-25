@@ -11,7 +11,8 @@
     "paths": {
       "@engine": ["../vendor/maimai-chart-engine/src/index.ts"],
       "@shared-types": ["../src/types.ts"],
-      "@shared-highlight": ["../src/highlight.ts"]
+      "@shared-highlight": ["../src/highlight.ts"],
+      "ts-pattern": ["./node_modules/ts-pattern"]
     }
   },
   "include": ["src/**/*", "vite-env.d.ts"]
