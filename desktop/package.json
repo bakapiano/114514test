@@ -9,9 +9,11 @@
     "start:ephemeral": "node server.mjs --port 0",
     "launch:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./launch-windows.ps1",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "build:portable": "node scripts/build-portable-win64.mjs"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.2.0"
+    "@tauri-apps/cli": "^2.2.0",
+    "esbuild": "^0.25.0"
   }
 }

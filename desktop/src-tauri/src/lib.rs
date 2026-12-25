@@ -16,9 +16,13 @@ struct BridgeReadyInfo {
 }
 
 struct BridgePaths {
+    is_portable: bool,
+    node_bin: Option<PathBuf>,
+    runtime_dir: Option<PathBuf>,
     server_script: PathBuf,
     project_root: PathBuf,
     editor_dist: Option<PathBuf>,
+    default_out_dir: Option<PathBuf>,
     resolution_source: &'static str,
 }
 
@@ -66,9 +70,13 @@ fn build_paths_from_root(root: PathBuf, source: &'static str) -> BridgePaths {
         None
     };
     BridgePaths {
+        is_portable: false,
+        node_bin: None,
+        runtime_dir: None,
         server_script,
         project_root: root,
         editor_dist,
+        default_out_dir: None,
         resolution_source: source,
     }
 }
@@ -86,6 +94,45 @@ fn search_ancestors_for_root(start: &Path, max_depth: usize) -> Option<PathBuf> 
 }
 
 fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
+    // 0. PORTABLE-FIRST: check self-contained layout next to the running .exe
+    //    <exe_dir>\resources\runtime\node.exe + <exe_dir>\resources\app\server.mjs
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let runtime_dir = exe_dir.join("resources").join("runtime");
+            let portable_node = runtime_dir.join(if cfg!(target_os = "windows") {
+                "node.exe"
+            } else {
+                "node"
+            });
+            let portable_app = exe_dir.join("resources").join("app");
+            let portable_server = portable_app.join("server.mjs");
+
+            if portable_node.is_file() && portable_server.is_file() {
+                let dist = portable_app.join("editor").join("dist");
+                let editor_dist = if dist.join("index.html").is_file() {
+                    Some(dist)
+                } else {
+                    None
+                };
+                let default_out_dir = std::env::var("B50_DEFAULT_OUT_DIR")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| exe_dir.join("output"));
+                return BridgePaths {
+                    is_portable: true,
+                    node_bin: Some(portable_node),
+                    runtime_dir: Some(runtime_dir),
+                    server_script: portable_server,
+                    project_root: portable_app,
+                    editor_dist,
+                    default_out_dir: Some(default_out_dir),
+                    resolution_source: "portable_bundle",
+                };
+            }
+        }
+    }
+
     // 1. Explicit user/env override (B50_STUDIO_ROOT)
     if let Ok(env_root) = std::env::var("B50_STUDIO_ROOT") {
         let p = PathBuf::from(env_root);
@@ -94,7 +141,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
         }
     }
 
-    // 2. Walk up from the running executable (handles target/release/ and portable folders)
+    // 2. Walk up from the running executable (handles target/release/ in dev repo)
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             if let Some(root) = search_ancestors_for_root(exe_dir, 6) {
@@ -110,7 +157,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
         }
     }
 
-    // 4. Compile-time repository root fallback (allows copying standalone .exe to a trial folder on this machine)
+    // 4. Compile-time repository root fallback (dev machine trial copies)
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         if is_project_root(repo_root) {
@@ -131,9 +178,13 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
                     .unwrap_or(&resource_dir)
                     .to_path_buf();
                 return BridgePaths {
+                    is_portable: false,
+                    node_bin: None,
+                    runtime_dir: None,
                     server_script: candidate,
                     project_root,
                     editor_dist: None,
+                    default_out_dir: None,
                     resolution_source: "bundled_resource",
                 };
             }
@@ -148,7 +199,7 @@ fn locate_bridge_paths(app: &tauri::App) -> BridgePaths {
     build_paths_from_root(fallback_root, "fallback_unresolved")
 }
 
-fn find_node_executable() -> PathBuf {
+fn find_system_node_executable() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -172,7 +223,12 @@ fn find_node_executable() -> PathBuf {
             PathBuf::from(r"D:\nodejs\node.exe"),
         ];
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            candidates.push(PathBuf::from(local_app_data).join("Programs").join("nodejs").join("node.exe"));
+            candidates.push(
+                PathBuf::from(local_app_data)
+                    .join("Programs")
+                    .join("nodejs")
+                    .join("node.exe"),
+            );
         }
         if let Ok(nvm_symlink) = std::env::var("NVM_SYMLINK") {
             candidates.push(PathBuf::from(nvm_symlink).join("node.exe"));
@@ -223,12 +279,16 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
     let cwd_display = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "<unknown>".into());
-    let node_bin = find_node_executable();
+    let node_bin = paths
+        .node_bin
+        .clone()
+        .unwrap_or_else(find_system_node_executable);
 
     log_line(&format!(
-        "Startup diagnostics: exe={} | cwd={} | source={} | repoRoot={} | serverScript={} (exists={}) | editorDist={} | node={}",
+        "Startup diagnostics: exe={} | cwd={} | portable={} | source={} | appRoot={} | serverScript={} (exists={}) | editorDist={} | defaultOutDir={} | node={}",
         exe_display,
         cwd_display,
+        paths.is_portable,
         paths.resolution_source,
         paths.project_root.display(),
         paths.server_script.display(),
@@ -238,12 +298,17 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "<none>".into()),
+        paths
+            .default_out_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<default>".into()),
         node_bin.display()
     ));
 
     if !paths.server_script.is_file() {
         return Err(format!(
-            "desktop/server.mjs not found at {} (set B50_STUDIO_ROOT env var to your repo folder)",
+            "desktop/server.mjs not found at {} (use the full portable folder or set B50_STUDIO_ROOT)",
             paths.server_script.display()
         ));
     }
@@ -280,6 +345,26 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
         cmd.arg("--editor-dist").arg(dist_dir);
     }
 
+    if let Some(ref out_dir) = paths.default_out_dir {
+        cmd.arg("--out-dir").arg(out_dir);
+        cmd.env("B50_DEFAULT_OUT_DIR", out_dir);
+    }
+
+    if paths.is_portable {
+        cmd.env("B50_PORTABLE_ROOT", &paths.project_root);
+    }
+
+    if let Some(ref runtime_dir) = paths.runtime_dir {
+        let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let new_path = if existing_path.is_empty() {
+            runtime_dir.display().to_string()
+        } else {
+            format!("{}{sep}{existing_path}", runtime_dir.display())
+        };
+        cmd.env("PATH", new_path);
+    }
+
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -289,12 +374,12 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
 
     let mut child = cmd.spawn().map_err(|e| {
         format!(
-            "Failed to spawn local Node bridge (`{}`): {e}. Ensure Node.js 22+ is installed.",
+            "Failed to spawn local Node bridge (`{}`): {e}. Ensure the portable resources/runtime/ folder is intact.",
             node_bin.display()
         )
     })?;
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(25);
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             let tail = read_tail(&bridge_log, 600);
@@ -306,9 +391,10 @@ fn start_local_bridge(paths: &BridgePaths) -> Result<(Child, BridgeReadyInfo, Pa
             if let Ok(info) = serde_json::from_str::<BridgeReadyInfo>(&raw) {
                 if !info.url.is_empty() {
                     log_line(&format!(
-                        "Local bridge ready at {} (childPid={}, bridgeLog={})",
+                        "Local bridge ready at {} (childPid={}, portable={}, bridgeLog={})",
                         info.url,
                         child.id(),
+                        paths.is_portable,
                         bridge_log.display()
                     ));
                     return Ok((child, info, ready_file));

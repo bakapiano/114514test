@@ -21,7 +21,13 @@ import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = resolve(__dirname, "..");
+const PORTABLE_APP_DIR = process.env.B50_PORTABLE_ROOT
+  ? resolve(process.env.B50_PORTABLE_ROOT)
+  : existsSync(join(__dirname, "bin", "render-clip-cli.cjs"))
+    ? __dirname
+    : null;
+const IS_PORTABLE = Boolean(PORTABLE_APP_DIR);
+const PROJECT_ROOT = PORTABLE_APP_DIR || resolve(__dirname, "..");
 const VERSION = "1.0.0";
 
 const MAX_JSON_BODY_BYTES = 30 * 1024 * 1024; // 30 MB (b50.json + optional 15MB skin zip base64)
@@ -61,7 +67,7 @@ const EDITOR_DIST_DIR = resolve(
 );
 const DEFAULT_OUTPUT_DIR = resolve(
   PROJECT_ROOT,
-  cliArgs["out-dir"] || process.env.B50_OUTPUT_DIR || "out/desktop-renders",
+  cliArgs["out-dir"] || process.env.B50_DEFAULT_OUT_DIR || process.env.B50_OUTPUT_DIR || "out/desktop-renders",
 );
 const READY_FILE = cliArgs["ready-file"] ? resolve(process.cwd(), cliArgs["ready-file"]) : "";
 const CACHE_DIR = join(PROJECT_ROOT, ".cache");
@@ -645,23 +651,46 @@ function killChildProcess(proc) {
   }
 }
 
-function runTsxStep(job, label, scriptRelPath, extraArgs) {
+function resolveCliInvocation(cliName) {
+  // Portable bundle mode: run esbuild-bundled .cjs/.mjs directly with bundled node.exe (zero tsx!)
+  for (const ext of [".cjs", ".mjs"]) {
+    const bundledPath = join(PROJECT_ROOT, "bin", `${cliName}${ext}`);
+    if (existsSync(bundledPath)) {
+      return {
+        execPath: process.execPath,
+        baseArgs: [bundledPath],
+      };
+    }
+  }
+
+  // Dev repo mode: run TypeScript source via tsx
+  if (!existsSync(TSX_CLI_PATH)) {
+    throw new Error(
+      `Local renderer CLI not found (checked ${join(PROJECT_ROOT, "bin", `${cliName}.cjs`)} and ${TSX_CLI_PATH}).`,
+    );
+  }
+  return {
+    execPath: process.execPath,
+    baseArgs: [TSX_CLI_PATH, join(PROJECT_ROOT, "src", `${cliName}.ts`)],
+  };
+}
+
+function runCliStep(job, label, cliName, extraArgs) {
   return new Promise((resolvePromise, reject) => {
     if (job.cancelled) {
       reject(new Error("Render job cancelled"));
       return;
     }
-    if (!existsSync(TSX_CLI_PATH)) {
-      reject(
-        new Error(
-          `Local tsx runtime not found at ${TSX_CLI_PATH}. Run "npm install" in ${PROJECT_ROOT} first.`,
-        ),
-      );
+
+    let invocation;
+    try {
+      invocation = resolveCliInvocation(cliName);
+    } catch (err) {
+      reject(err);
       return;
     }
 
-    const scriptPath = join(PROJECT_ROOT, scriptRelPath);
-    const proc = spawn(process.execPath, [TSX_CLI_PATH, scriptPath, ...extraArgs], {
+    const proc = spawn(invocation.execPath, [...invocation.baseArgs, ...extraArgs], {
       cwd: PROJECT_ROOT,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -740,7 +769,7 @@ async function executeRenderJob(job, opts) {
     job.phase = "intro";
     job.currentTask = "Rendering OP / ED slides...";
     broadcastJobEvent(job, "progress");
-    await runTsxStep(job, "intro", "src/render-intro-cli.ts", [
+    await runCliStep(job, "intro", "render-intro-cli", [
       "--input",
       b50JsonPath,
       "--out-dir",
@@ -767,7 +796,7 @@ async function executeRenderJob(job, opts) {
           job.currentTask = `Rendering #${item.orderIndex}/${items.length}: ${item.entry.title || item.entry.musicId}`;
           broadcastJobEvent(job, "progress");
           try {
-            await runTsxStep(job, label, "src/render-clip-cli.ts", [
+            await runCliStep(job, label, "render-clip-cli", [
               "--input",
               b50JsonPath,
               "--order",
@@ -800,7 +829,7 @@ async function executeRenderJob(job, opts) {
     job.phase = "merge";
     job.currentTask = "Concatenating clips into final MP4...";
     broadcastJobEvent(job, "progress");
-    await runTsxStep(job, "merge", "src/merge.ts", [
+    await runCliStep(job, "merge", "merge", [
       "--input",
       b50JsonPath,
       "--clips-dir",
@@ -1197,6 +1226,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, {
         ok: true,
         mode: "desktop",
+        portable: IS_PORTABLE,
         version: VERSION,
         githubRequired: false,
         ...sys,

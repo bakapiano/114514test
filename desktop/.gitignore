@@ -1,5 +1,6 @@
 .runtime/
 node_modules/
+dist-portable/
 src-tauri/target/
 src-tauri/gen/
 *.exe
@@ -7,3 +8,4 @@ src-tauri/gen/
 *.dmg
 *.AppImage
 *.pdb
+*.zip
