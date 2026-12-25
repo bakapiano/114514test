@@ -13,13 +13,12 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { AudioManager, MainRenderer, TimingTimeline } from "@engine";
 import {
-  ANSWER_SOUND_BASE_OFFSET_MS,
-  AudioManager,
-  MainRenderer,
-  TimingTimeline,
-} from "@engine";
-import { selectHighlightWindow } from "@shared-highlight";
+  chartMsToMusicSec,
+  musicSecToChartMs,
+  selectHighlightWindow,
+} from "@shared-highlight";
 import {
   buildPlaybackOrder,
   type B50Data,
@@ -35,11 +34,17 @@ import {
 import type { SkinDrawableImage, SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
+  WebAudioMusicPlayer,
+  acquireSharedAudioManager,
+  getActiveWebAudioMusicSourceCount,
+  getAudioContextOutputTime,
   getCachedCoverImage,
-  getMusicAudioUrl,
+  getCachedMusicAudioBuffer,
+  getSharedAudioContext,
   loadCoverImageCached,
+  loadMusicAudioBuffer,
   loadParsedChartCached,
-  prepareAndSeekAudio,
+  resetSharedAudioManager,
   type ParsedChartBundle,
 } from "../preview-cache";
 import { Button } from "./ui/button";
@@ -54,6 +59,8 @@ declare global {
       isPreparing: boolean;
       offsetSec: number;
       audioCurrentTime: number;
+      audioPlaying: boolean;
+      activeMusicSources: number;
       targetMusicStartSec: number;
       transitionId: number;
       totalItems: number;
@@ -116,13 +123,12 @@ export function SequencePreviewModal({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
+  const musicPlayerRef = useRef<WebAudioMusicPlayer | null>(null);
 
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const preloadAudioElRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioMgrRef = useRef<AudioManager | null>(null);
+  if (!musicPlayerRef.current) {
+    musicPlayerRef.current = new WebAudioMusicPlayer();
+  }
 
-  // Strict monotonic transition lock + AbortController + rAF handle (Bug A root-cause fix)
   const transitionIdRef = useRef(0);
   const transitionAbortRef = useRef<AbortController | null>(null);
   const rafRef = useRef<number>(0);
@@ -141,9 +147,15 @@ export function SequencePreviewModal({
 
   const itemOffsetRef = useRef(0);
   const targetMusicStartRef = useRef(0);
+  const liveChartMsRef = useRef(0);
+  const liveMusicTimeRef = useRef(0);
   const mosaicCoversRef = useRef<Map<number, SkinDrawableImage>>(new Map());
   const activeBundleRef = useRef<ParsedChartBundle | null>(null);
   const activeCoverRef = useRef<HTMLImageElement | null>(null);
+
+  const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
+  const musicOffsetMsRef = useRef(musicOffsetMs);
+  musicOffsetMsRef.current = musicOffsetMs;
 
   const items = useMemo<SequenceItem[]>(() => {
     const list: SequenceItem[] = [];
@@ -234,20 +246,14 @@ export function SequencePreviewModal({
   const currentItem = items[safeIndex];
   const currentDurSec = itemDurations[safeIndex] ?? 5;
 
-  // Synchronously cancel any active rAF, audio, hit SFX, and pending transition
   const haltActivePlayback = useCallback(() => {
     transitionIdRef.current += 1;
     transitionAbortRef.current?.abort();
     transitionAbortRef.current = null;
     cancelAnimationFrame(rafRef.current);
     rafRef.current = 0;
-    const audioEl = audioElRef.current;
-    if (audioEl) {
-      audioEl.pause();
-      audioEl.oncanplay = null;
-      audioEl.onseeked = null;
-    }
-    audioMgrRef.current?.reset(undefined, true);
+    musicPlayerRef.current?.stop(true);
+    resetSharedAudioManager(undefined);
   }, []);
 
   const jumpToIndex = useCallback(
@@ -265,6 +271,7 @@ export function SequencePreviewModal({
   useEffect(() => {
     return () => {
       haltActivePlayback();
+      musicPlayerRef.current?.dispose();
     };
   }, [haltActivePlayback]);
 
@@ -323,7 +330,7 @@ export function SequencePreviewModal({
     };
   }, [adapter, currentItem?.kind, data.b15, data.b35]);
 
-  // Lookahead preloader for item[safeIndex + 1]
+  // Smart lookahead preloader: prefetches & decodes next song's chart + cover + AudioBuffer!
   useEffect(() => {
     const nextItem = items[safeIndex + 1];
     if (!nextItem || nextItem.kind !== "song") {
@@ -333,18 +340,10 @@ export function SequencePreviewModal({
     let cancelled = false;
     setNextPrefetchState(`预加载下一首：${nextItem.entry.title}`);
 
-    if (preloadAudioElRef.current) {
-      const nextUrl = getMusicAudioUrl(nextItem.entry.lxnsMusicId);
-      if (preloadAudioElRef.current.getAttribute("data-target-url") !== nextUrl) {
-        preloadAudioElRef.current.setAttribute("data-target-url", nextUrl);
-        preloadAudioElRef.current.src = nextUrl;
-        preloadAudioElRef.current.load();
-      }
-    }
-
     Promise.all([
       loadParsedChartCached(nextItem.entry.lxnsChartId, nextItem.entry.chartIndex),
       loadCoverImageCached(adapter, nextItem.entry.lxnsMusicId, nextItem.entry.musicId),
+      loadMusicAudioBuffer(nextItem.entry.lxnsMusicId),
     ]).then(() => {
       if (!cancelled) {
         setNextPrefetchState(`下一首已就绪：${nextItem.entry.title}`);
@@ -503,17 +502,38 @@ export function SequencePreviewModal({
     [data.settings.audioFadeSec, data.theme, skinManifest, skinAssets],
   );
 
-  // Re-render OP default mosaic cleanly without restarting playback clock
-  useEffect(() => {
-    if (currentItem?.kind === "op-default") {
-      drawBackdropAndConfigureRenderer(currentItem, null);
-      if (!isPlaying) {
-        drawFrame(currentItem, currentDurSec, itemOffsetRef.current, null, null, 0);
-      }
-    }
-  }, [mosaicVersion, currentItem, currentDurSec, isPlaying, drawBackdropAndConfigureRenderer, drawFrame]);
+  const drawBackdropRef = useRef(drawBackdropAndConfigureRenderer);
+  drawBackdropRef.current = drawBackdropAndConfigureRenderer;
+  const drawFrameRef = useRef(drawFrame);
+  drawFrameRef.current = drawFrame;
 
-  // Expose lightweight debug telemetry for automated E2E verification
+  // Visual-only refresh for mosaic / skin updates (never tears down Web Audio playback!)
+  useEffect(() => {
+    if (!currentItem) return;
+    drawBackdropRef.current(currentItem, currentItem.kind === "song" ? activeCoverRef.current : null);
+    if (!isPlaying) {
+      const bundle = currentItem.kind === "song" ? activeBundleRef.current : null;
+      const timeline = bundle ? new TimingTimeline(bundle.chart.bpm, bundle.chart.bpmEvents) : null;
+      const clipWin =
+        currentItem.kind === "song" && bundle
+          ? selectHighlightWindow(
+              bundle.chart,
+              currentDurSec,
+              currentItem.entry.clipStartSec,
+              musicOffsetMsRef.current,
+            )
+          : null;
+      drawFrameRef.current(
+        currentItem,
+        currentDurSec,
+        itemOffsetRef.current,
+        bundle,
+        timeline,
+        clipWin?.startChartMs ?? 0,
+      );
+    }
+  }, [mosaicVersion, skinVersion, skinManifest, skinAssets, currentItem, currentDurSec, isPlaying]);
+
   useEffect(() => {
     window.__B50_SEQUENCE_DEBUG__ = {
       currentIndex: safeIndex,
@@ -522,14 +542,16 @@ export function SequencePreviewModal({
       isPlaying,
       isPreparing,
       offsetSec: itemOffsetSec,
-      audioCurrentTime: audioElRef.current?.currentTime ?? 0,
+      audioCurrentTime: liveMusicTimeRef.current,
+      audioPlaying: Boolean(musicPlayerRef.current?.isPlaying),
+      activeMusicSources: getActiveWebAudioMusicSourceCount(),
       targetMusicStartSec: targetMusicStartRef.current,
       transitionId: transitionIdRef.current,
       totalItems: items.length,
     };
   });
 
-  // Main unified transition & playback state machine (strict monotonic transitionId + AbortController)
+  // Main unified Web Audio transition & playback state machine (strict monotonic transitionId)
   useEffect(() => {
     if (!currentItem) return;
 
@@ -537,28 +559,32 @@ export function SequencePreviewModal({
     const myTransitionId = transitionIdRef.current;
     const ac = new AbortController();
     transitionAbortRef.current = ac;
+    const player = musicPlayerRef.current!;
     const isStillValid = () => !ac.signal.aborted && transitionIdRef.current === myTransitionId;
 
     const runTransition = async () => {
       const startOffset = Math.max(0, Math.min(currentDurSec - 0.05, itemOffsetRef.current));
       let bundle: ParsedChartBundle | null = null;
       let cover: HTMLImageElement | null = null;
+      let audioBuffer: AudioBuffer | null = null;
 
       if (currentItem.kind === "song") {
-        setIsPreparing(true);
+        const cachedBuf = getCachedMusicAudioBuffer(currentItem.entry.lxnsMusicId);
+        if (!cachedBuf) setIsPreparing(true);
         setLoadingMsg("加载谱面与音频...");
         cover = getCachedCoverImage(currentItem.entry.lxnsMusicId);
-        // Immediately render provisional frame so switching feels instantaneous
-        drawBackdropAndConfigureRenderer(currentItem, cover);
-        drawFrame(currentItem, currentDurSec, startOffset, null, null, 0);
+        drawBackdropRef.current(currentItem, cover);
+        drawFrameRef.current(currentItem, currentDurSec, startOffset, null, null, 0);
 
-        const [loadedBundle, loadedCover] = await Promise.all([
+        const [loadedBundle, loadedCover, loadedBuf] = await Promise.all([
           loadParsedChartCached(currentItem.entry.lxnsChartId, currentItem.entry.chartIndex),
           loadCoverImageCached(adapter, currentItem.entry.lxnsMusicId, currentItem.entry.musicId),
+          loadMusicAudioBuffer(currentItem.entry.lxnsMusicId),
         ]);
         if (!isStillValid()) return;
         bundle = loadedBundle;
         cover = loadedCover;
+        audioBuffer = loadedBuf;
         activeBundleRef.current = bundle;
         activeCoverRef.current = cover;
         setLoadingMsg(bundle ? "" : "暂无在线谱面（曲绘降级）");
@@ -566,115 +592,120 @@ export function SequencePreviewModal({
         activeBundleRef.current = null;
         activeCoverRef.current = null;
         targetMusicStartRef.current = 0;
+        liveMusicTimeRef.current = 0;
         setLoadingMsg("");
       }
 
-      drawBackdropAndConfigureRenderer(currentItem, cover);
+      drawBackdropRef.current(currentItem, cover);
 
       const clipWin =
         currentItem.kind === "song" && bundle
-          ? selectHighlightWindow(bundle.chart, currentDurSec, currentItem.entry.clipStartSec)
+          ? selectHighlightWindow(
+              bundle.chart,
+              currentDurSec,
+              currentItem.entry.clipStartSec,
+              musicOffsetMsRef.current,
+            )
           : null;
       const timeline = bundle ? new TimingTimeline(bundle.chart.bpm, bundle.chart.bpmEvents) : null;
       const startChartMs = clipWin?.startChartMs ?? 0;
+      const leadInMs = clipWin?.leadInMs ?? 0;
+      const firstMs = clipWin?.firstMs ?? 0;
       const musicStartSec =
-        clipWin?.musicStartSec ??
-        (currentItem.kind === "song" ? currentItem.entry.clipStartSec ?? 0 : 0);
+        currentItem.kind === "song"
+          ? clipWin
+            ? chartMsToMusicSec(
+                clipWin.startChartMs,
+                leadInMs,
+                firstMs,
+                clipWin.musicOffsetMs,
+              )
+            : currentItem.entry.clipStartSec ?? 0
+          : 0;
       targetMusicStartRef.current = musicStartSec;
 
-      drawFrame(currentItem, currentDurSec, startOffset, bundle, timeline, startChartMs);
+      drawFrameRef.current(currentItem, currentDurSec, startOffset, bundle, timeline, startChartMs);
 
       if (!isPlaying) {
         setIsPreparing(false);
         return;
       }
 
-      const audioEl = audioElRef.current;
       const baseMusicVol = Math.max(0, Math.min(1, data.settings.musicVolume ?? 0.78));
       const fadeSec = Math.min(data.settings.audioFadeSec ?? 0.6, currentDurSec * 0.25, 0.7);
       let audioStarted = false;
+      let activeAudioMgr: AudioManager | null = null;
+      let hitSoundsReady = false;
 
       if (currentItem.kind === "song") {
+        const initialChartMs = startChartMs + startOffset * 1000;
+        liveChartMsRef.current = initialChartMs;
+
         if (sfxEnabled) {
-          if (!audioCtxRef.current) {
-            audioCtxRef.current = new AudioContext();
-          }
-          if (audioCtxRef.current.state === "suspended") {
-            await audioCtxRef.current.resume().catch(() => {});
-          }
-          if (!isStillValid()) return;
-
-          if (!audioMgrRef.current) {
-            const mgr = new AudioManager({
-              audioContext: audioCtxRef.current,
-              outputNode: audioCtxRef.current.destination,
-              initialVolume: (data.settings.sfxVolume ?? 0.42) * 0.65,
-              initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
-            });
-            await mgr.init();
+          const acquired = acquireSharedAudioManager(data.settings.sfxVolume ?? 0.42, (mgr) => {
             if (!isStillValid()) return;
-            mgr.setEnabled(true);
-            mgr.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
-            audioMgrRef.current = mgr;
-          } else {
-            audioMgrRef.current.setEnabled(true);
-            audioMgrRef.current.setVolume((data.settings.sfxVolume ?? 0.42) * 0.65);
-            audioMgrRef.current.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
-          }
+            activeAudioMgr = mgr;
+            hitSoundsReady = true;
+            mgr.reset(liveChartMsRef.current, true);
+          });
+          activeAudioMgr = acquired.mgr;
+          hitSoundsReady = acquired.ready;
         }
 
-        if (audioEl && isStillValid()) {
-          const targetUrl = getMusicAudioUrl(currentItem.entry.lxnsMusicId);
-          const targetSeekSec = Math.max(0, musicStartSec + startOffset);
-          // Await loadedmetadata + seeked BEFORE starting rAF clock!
-          const seekRes = await prepareAndSeekAudio(audioEl, targetUrl, targetSeekSec, ac.signal);
-          if (!isStillValid()) return;
-
-          audioEl.volume = fadeSec > 0.05 && startOffset < fadeSec ? 0.05 : baseMusicVol;
-          if (seekRes.ok) {
-            try {
-              await audioEl.play();
-              audioStarted = isStillValid() && !audioEl.paused;
-            } catch {
-              audioStarted = false;
-            }
+        if (audioBuffer && isStillValid()) {
+          const seekMusicSec = musicStartSec + startOffset;
+          liveMusicTimeRef.current = seekMusicSec;
+          audioStarted = await player.startAt(audioBuffer, seekMusicSec, {
+            volume: baseMusicVol,
+            fadeInSec: startOffset < fadeSec ? fadeSec : 0.015,
+            fadeOutSec: fadeSec,
+            clipDurationSec: Math.max(0.2, currentDurSec - startOffset),
+          });
+          if (!isStillValid()) {
+            player.stop(true);
+            return;
           }
         }
-      }
-
-      if (!isStillValid()) {
-        audioEl?.pause();
-        return;
       }
 
       setIsPreparing(false);
 
-      if (currentItem.kind === "song" && sfxEnabled) {
-        audioMgrRef.current?.reset(startChartMs + startOffset * 1000, true);
+      if (currentItem.kind === "song" && sfxEnabled && activeAudioMgr && hitSoundsReady) {
+        activeAudioMgr.reset(startChartMs + startOffset * 1000, true);
       }
 
+      const audioCtx = getSharedAudioContext();
+      let lastOffset = startOffset;
       const startWall = performance.now() - startOffset * 1000;
 
       const tick = (now: number) => {
         if (!isStillValid()) return;
 
+        const outputTime = getAudioContextOutputTime(audioCtx);
         let offsetSec: number;
-        if (
-          currentItem.kind === "song" &&
-          audioStarted &&
-          audioEl &&
-          !audioEl.paused &&
-          Number.isFinite(audioEl.currentTime) &&
-          audioEl.currentTime >= musicStartSec - 0.15
-        ) {
-          offsetSec = audioEl.currentTime - musicStartSec;
+
+        if (currentItem.kind === "song" && audioStarted && player.isPlaying) {
+          if (player.isAudibleAt(outputTime)) {
+            const musicSec = player.getMusicTimeSec(outputTime);
+            liveMusicTimeRef.current = musicSec;
+            const rawChartMs = clipWin
+              ? musicSecToChartMs(musicSec, leadInMs, firstMs, clipWin.musicOffsetMs)
+              : startChartMs + (musicSec - musicStartSec) * 1000;
+            const rawOffset = (rawChartMs - startChartMs) / 1000;
+            offsetSec = Math.max(lastOffset, rawOffset);
+          } else {
+            offsetSec = lastOffset;
+          }
         } else {
-          offsetSec = (now - startWall) / 1000;
+          offsetSec = Math.max(lastOffset, (now - startWall) / 1000);
+          if (currentItem.kind === "song") {
+            liveMusicTimeRef.current = musicStartSec + offsetSec;
+          }
         }
 
         if (offsetSec >= currentDurSec) {
-          audioEl?.pause();
-          audioMgrRef.current?.reset(undefined, true);
+          player.stop(true);
+          resetSharedAudioManager(undefined);
           if (safeIndex + 1 < items.length) {
             itemOffsetRef.current = 0;
             setItemOffsetSec(0);
@@ -683,32 +714,30 @@ export function SequencePreviewModal({
             itemOffsetRef.current = currentDurSec;
             setItemOffsetSec(currentDurSec);
             setIsPlaying(false);
-            drawFrame(currentItem, currentDurSec, currentDurSec, bundle, timeline, startChartMs);
+            drawFrameRef.current(currentItem, currentDurSec, currentDurSec, bundle, timeline, startChartMs);
           }
           return;
         }
 
         const clamped = Math.max(0, offsetSec);
+        lastOffset = clamped;
         itemOffsetRef.current = clamped;
-
-        if (currentItem.kind === "song" && audioStarted && audioEl && !audioEl.paused && fadeSec > 0.05) {
-          let gain = 1;
-          if (clamped < fadeSec) gain = clamped / fadeSec;
-          else if (clamped > currentDurSec - fadeSec) gain = (currentDurSec - clamped) / fadeSec;
-          audioEl.volume = Math.max(0, Math.min(1, baseMusicVol * Math.max(0, Math.min(1, gain))));
-        }
+        const currentChartMs = startChartMs + clamped * 1000;
+        liveChartMsRef.current = currentChartMs;
 
         setItemOffsetSec(clamped);
-        drawFrame(currentItem, currentDurSec, clamped, bundle, timeline, startChartMs);
+        drawFrameRef.current(currentItem, currentDurSec, clamped, bundle, timeline, startChartMs);
 
         if (
           currentItem.kind === "song" &&
           sfxEnabled &&
-          audioMgrRef.current &&
+          activeAudioMgr &&
+          hitSoundsReady &&
           bundle &&
-          bundle.preparedEvents.length > 0
+          bundle.preparedEvents.length > 0 &&
+          (!audioStarted || player.isAudibleAt(outputTime))
         ) {
-          audioMgrRef.current.schedule(bundle.preparedEvents, startChartMs + clamped * 1000, 1);
+          activeAudioMgr.schedule(bundle.preparedEvents, currentChartMs, 1, 1500, outputTime);
         }
 
         rafRef.current = requestAnimationFrame(tick);
@@ -722,8 +751,8 @@ export function SequencePreviewModal({
     return () => {
       ac.abort();
       cancelAnimationFrame(rafRef.current);
-      audioElRef.current?.pause();
-      audioMgrRef.current?.reset(undefined, true);
+      player.stop(true);
+      resetSharedAudioManager(undefined);
     };
   }, [
     adapter,
@@ -733,13 +762,10 @@ export function SequencePreviewModal({
     safeIndex,
     items.length,
     sfxEnabled,
-    skinVersion,
     data.settings.musicVolume,
     data.settings.sfxVolume,
     data.settings.audioFadeSec,
     haltActivePlayback,
-    drawBackdropAndConfigureRenderer,
-    drawFrame,
   ]);
 
   const handleToggleFullscreen = async () => {
@@ -787,9 +813,6 @@ export function SequencePreviewModal({
       data-testid="sequence-preview-modal"
       className="fixed inset-0 z-50 flex flex-col gap-2.5 bg-zinc-950 p-3 sm:p-4 text-zinc-100"
     >
-      <audio ref={audioElRef} preload="auto" crossOrigin="anonymous" />
-      <audio ref={preloadAudioElRef} preload="auto" crossOrigin="anonymous" />
-
       {/* Top Cinema Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -929,7 +952,6 @@ export function SequencePreviewModal({
           </div>
         </div>
 
-        {/* Multi-segment scrubbable timeline */}
         <div
           className="flex h-4 w-full items-stretch gap-[2px] rounded-md border border-white/10 bg-zinc-950 p-[2px]"
           data-testid="seq-timeline"
@@ -987,7 +1009,7 @@ export function SequencePreviewModal({
             </span>
           </span>
           <span className="hidden sm:inline">
-            点击任意分段秒跳 · Space 暂停/播放 · ←/→ 切歌 · 纯浏览器 60fps 渲染
+            Web Audio 硬件时钟同步 · 点击任意分段秒跳 · Space 暂停/播放 · ←/→ 切歌
           </span>
         </div>
       </div>

@@ -1196,6 +1196,30 @@ export default function App() {
         </div>
       </div>
 
+      <div className="space-y-2 rounded-lg border border-border bg-secondary p-3">
+        <div className="flex justify-between text-[11px]">
+          <span className="font-medium text-muted-foreground">音频偏移校准 (musicOffsetMs)</span>
+          <span className="font-mono font-semibold">
+            {(settings.musicOffsetMs ?? 0) > 0
+              ? `+${settings.musicOffsetMs}`
+              : settings.musicOffsetMs ?? 0}
+            ms
+          </span>
+        </div>
+        <Slider
+          min={-200}
+          max={200}
+          step={5}
+          value={[settings.musicOffsetMs ?? 0]}
+          onValueChange={([v]) =>
+            setData({
+              ...data,
+              settings: { ...settings, musicOffsetMs: v },
+            })
+          }
+        />
+      </div>
+
       <div className="space-y-1.5">
         <div className="flex items-center justify-between rounded-lg border border-border bg-secondary px-3 py-2 text-xs">
           <span>Touch 烟花特效</span>

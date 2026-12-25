@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -21,8 +22,10 @@ import {
   type PreparedAudioEvent,
 } from "@engine";
 import {
+  chartMsToMusicSec,
   computeDensityProfile,
   getLeadInMs,
+  musicSecToChartMs,
   selectHighlightWindow,
   type DensityProfile,
 } from "@shared-highlight";
@@ -36,11 +39,19 @@ import {
 import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
-  getMusicAudioUrl,
+  WebAudioMusicPlayer,
+  acquireSharedAudioManager,
+  getActiveWebAudioMusicSourceCount,
+  getAudioContextOutputTime,
+  getCachedMusicAudioBuffer,
+  getSharedAudioContext,
   loadCoverImageCached,
+  loadMusicAudioBuffer,
   loadSimaiCached,
   pickRecorderMimeType,
-  prepareAndSeekAudio,
+  resetSharedAudioManager,
+  updateSharedAudioManagerVolume,
+  warmHitSoundHttpCache,
 } from "../preview-cache";
 import { Button } from "./ui/button";
 
@@ -51,10 +62,16 @@ declare global {
       dragStartSec: number | null;
       isDragging: boolean;
       isPlaying: boolean;
+      isBuffering: boolean;
       playOffsetSec: number;
       audioCurrentTime: number;
+      audioPlaying: boolean;
+      audioVolume: number;
+      audioContextState: string;
+      activeMusicSources: number;
       playSessionId: number;
       commitCount: number;
+      clockSource: "webaudio" | "raf";
     };
   }
 }
@@ -93,22 +110,25 @@ export function StagePreview({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioMgrRef = useRef<AudioManager | null>(null);
+  const musicPlayerRef = useRef<WebAudioMusicPlayer | null>(null);
   const preparedEventsRef = useRef<PreparedAudioEvent[]>([]);
   const coverImgRef = useRef<HTMLImageElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
+
+  if (!musicPlayerRef.current) {
+    musicPlayerRef.current = new WebAudioMusicPlayer();
+  }
 
   const [chart, setChart] = useState<Chart | null>(null);
   const [density, setDensity] = useState<DensityProfile | null>(null);
   const [statusText, setStatusText] = useState<string>("");
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const [playOffsetSec, setPlayOffsetSec] = useState(0);
   const [coverVersion, setCoverVersion] = useState(0);
 
-  // Bug B fix: local drag state & monotonic playSessionId so dragging NEVER churns setData or restarts audio
+  // Local drag state + monotonic playSessionId + live clock telemetry
   const [dragStartSec, setDragStartSec] = useState<number | null>(null);
   const isDraggingRef = useRef(false);
   const dragStartSecRef = useRef<number | null>(null);
@@ -117,12 +137,41 @@ export function StagePreview({
   const playSessionIdRef = useRef(0);
   const playAbortRef = useRef<AbortController | null>(null);
   const commitCountRef = useRef(0);
+  const liveChartMsRef = useRef(0);
+  const liveMusicTimeRef = useRef(0);
+  const clockSourceRef = useRef<"webaudio" | "raf">("raf");
 
   // Pure-frontend single-clip MediaRecorder state
   const [isRecording, setIsRecording] = useState(false);
   const [recordPct, setRecordPct] = useState(0);
   const [recordNotice, setRecordNotice] = useState("");
   const cancelRecordRef = useRef<(() => void) | null>(null);
+
+  const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
+  const musicOffsetMsRef = useRef(musicOffsetMs);
+  musicOffsetMsRef.current = musicOffsetMs;
+
+  const musicVolRef = useRef(data.settings.musicVolume);
+  musicVolRef.current = data.settings.musicVolume;
+  const sfxVolRef = useRef(data.settings.sfxVolume);
+  sfxVolRef.current = data.settings.sfxVolume;
+
+  // Warm HTTP cache for all 11 hit-sound .wav files + sensor.webp in background on mount
+  useEffect(() => {
+    warmHitSoundHttpCache();
+    return () => {
+      musicPlayerRef.current?.dispose();
+    };
+  }, []);
+
+  // Live volume updates NEVER restart or interrupt playback
+  useEffect(() => {
+    musicPlayerRef.current?.setVolume(data.settings.musicVolume);
+  }, [data.settings.musicVolume]);
+
+  useEffect(() => {
+    updateSharedAudioManagerVolume(data.settings.sfxVolume);
+  }, [data.settings.sfxVolume]);
 
   const clipDurationSec = useMemo(() => {
     if (activeEntry?.clipDurationSec && activeEntry.clipDurationSec > 1) {
@@ -135,8 +184,8 @@ export function StagePreview({
 
   const clipWindow = useMemo(() => {
     if (!chart) return null;
-    return selectHighlightWindow(chart, clipDurationSec, effectiveStartOverride);
-  }, [chart, clipDurationSec, effectiveStartOverride]);
+    return selectHighlightWindow(chart, clipDurationSec, effectiveStartOverride, musicOffsetMs);
+  }, [chart, clipDurationSec, effectiveStartOverride, musicOffsetMs]);
 
   const timeline = useMemo(() => {
     if (!chart) return null;
@@ -147,13 +196,11 @@ export function StagePreview({
     playSessionIdRef.current += 1;
     playAbortRef.current?.abort();
     playAbortRef.current = null;
-    if (audioElRef.current) {
-      audioElRef.current.pause();
-    }
-    audioMgrRef.current?.reset(undefined, true);
+    setIsBuffering(false);
+    musicPlayerRef.current?.stop(true);
+    resetSharedAudioManager(undefined);
   }, []);
 
-  // Cancel any active recording or drag rAF when switching songs or unmounting
   useEffect(() => {
     return () => {
       cancelRecordRef.current?.();
@@ -162,7 +209,7 @@ export function StagePreview({
     };
   }, [activeEntry?.lxnsChartId, activeEntry?.chartIndex, stopPlaybackSync]);
 
-  // 1. Load simai chart & cover image whenever activeEntry changes
+  // 1. Load simai chart, cover image, AND eagerly prefetch+decode MP3 AudioBuffer in background!
   useEffect(() => {
     stopPlaybackSync();
     setIsPlaying(false);
@@ -179,18 +226,10 @@ export function StagePreview({
     }
 
     let cancelled = false;
-    setStatusText("加载谱面与曲绘中...");
+    setStatusText("加载谱面与音频中...");
 
-    // Pre-assign audio URL cleanly on song change so metadata warms in background
-    if (audioElRef.current) {
-      const targetUrl = getMusicAudioUrl(activeEntry.lxnsMusicId);
-      if (audioElRef.current.getAttribute("data-target-url") !== targetUrl) {
-        audioElRef.current.pause();
-        audioElRef.current.setAttribute("data-target-url", targetUrl);
-        audioElRef.current.src = targetUrl;
-        audioElRef.current.load();
-      }
-    }
+    // Background fetch & decode AudioBuffer immediately so first Play click starts in <5ms!
+    void loadMusicAudioBuffer(activeEntry.lxnsMusicId);
 
     loadCoverImageCached(adapter, activeEntry.lxnsMusicId, activeEntry.musicId).then((img) => {
       if (!cancelled) {
@@ -211,7 +250,7 @@ export function StagePreview({
         const diff = (activeEntry.chartIndex + 2) as ChartDifficulty;
         const parsed = parseSimaiChart(simaiText, diff);
         setChart(parsed);
-        setDensity(computeDensityProfile(parsed, 1.0));
+        setDensity(computeDensityProfile(parsed, 1.0, musicOffsetMsRef.current));
         preparedEventsRef.current = prepareAudioEvents(parsed.notes);
         setStatusText(`${parsed.notes.length} notes · BPM ${parsed.bpm}`);
       } catch (err) {
@@ -234,7 +273,7 @@ export function StagePreview({
     stopPlaybackSync,
   ]);
 
-  // 2. Rebuild cached static backdrop canvas via isomorphic skin-renderer
+  // 2. Rebuild cached static backdrop canvas (visual-only — NEVER touches audio!)
   useEffect(() => {
     if (!bgCanvasRef.current) {
       bgCanvasRef.current = document.createElement("canvas");
@@ -284,7 +323,7 @@ export function StagePreview({
     skinVersion,
   ]);
 
-  // 3. Configure MainRenderer whenever settings or skin change
+  // 3. Configure MainRenderer & warm sprite caches (visual-only — NEVER touches audio!)
   useEffect(() => {
     if (!activeEntry || previewSlide) return;
     const m = getSkinStageMetrics(skinManifest, CANVAS_W, CANVAS_H, activeEntry.section, data.theme);
@@ -314,7 +353,7 @@ export function StagePreview({
     r.setShowHitEffect(data.settings.showHitEffect ?? true);
   }, [activeEntry, previewSlide, data.settings, data.theme, skinManifest, skinVersion]);
 
-  // Helper: draw one preview frame at `offsetSec` inside clip (optionally overriding startChartMs for smooth scrubbing)
+  // Helper: draw one preview frame at `offsetSec` inside clip
   const drawFrameAt = useCallback(
     (offsetSec: number, overrideStartChartMs?: number) => {
       const mainCtx = mainCanvasRef.current?.getContext("2d");
@@ -383,28 +422,40 @@ export function StagePreview({
     ],
   );
 
-  // Re-draw static preview frame when paused / dragging & not recording
+  // Ref decouples visual/skin redraws from playback useEffect lifecycle (Fixes #86 completely!)
+  const drawFrameAtRef = useRef(drawFrameAt);
+  drawFrameAtRef.current = drawFrameAt;
+
+  // Re-draw static preview frame when paused / dragging & not recording (also warms MainRenderer on chart load)
   useEffect(() => {
     if (!isPlaying && !isRecording) {
-      drawFrameAt(dragStartSec !== null ? 0 : playOffsetSec);
+      drawFrameAtRef.current(dragStartSec !== null ? 0 : playOffsetSec);
     }
   });
 
-  // Expose lightweight debug telemetry for automated E2E verification
+  // Expose debug telemetry for Playwright E2E verification
   useEffect(() => {
+    const player = musicPlayerRef.current;
+    const ctx = getSharedAudioContext();
     window.__B50_STAGE_DEBUG__ = {
       clipStartSec: clipWindow?.musicStartSec ?? activeEntry?.clipStartSec ?? 0,
       dragStartSec,
       isDragging: isDraggingRef.current,
       isPlaying,
+      isBuffering,
       playOffsetSec,
-      audioCurrentTime: audioElRef.current?.currentTime ?? 0,
+      audioCurrentTime: liveMusicTimeRef.current,
+      audioPlaying: Boolean(player?.isPlaying),
+      audioVolume: player?.volume ?? 0,
+      audioContextState: ctx.state,
+      activeMusicSources: getActiveWebAudioMusicSourceCount(),
       playSessionId: playSessionIdRef.current,
       commitCount: commitCountRef.current,
+      clockSource: clockSourceRef.current,
     };
   });
 
-  // 4. Hardened playback loop (monotonic playSessionId + loadedmetadata/seeked guard, pauses cleanly during drag)
+  // 4. Sample-accurate Web Audio Playback Loop (exact Lxns clock math, 100% decoupled from skin state!)
   useEffect(() => {
     if (
       !isPlaying ||
@@ -414,6 +465,7 @@ export function StagePreview({
       !clipWindow ||
       previewSlide
     ) {
+      setIsBuffering(false);
       return;
     }
 
@@ -422,115 +474,128 @@ export function StagePreview({
     const ac = new AbortController();
     playAbortRef.current = ac;
 
-    const audioEl = audioElRef.current;
+    const player = musicPlayerRef.current!;
     let rafId = 0;
     let disposed = false;
     const isCurrent = () => !disposed && !ac.signal.aborted && playSessionIdRef.current === sessionId;
 
     const startPlayback = async () => {
-      const targetUrl = getMusicAudioUrl(activeEntry.lxnsMusicId);
       const startOffset = Math.max(0, Math.min(clipDurationSec - 0.05, playOffsetSec));
-      const targetAudioSec = Math.max(0, clipWindow.musicStartSec + startOffset);
+      const initialChartMs = clipWindow.startChartMs + startOffset * 1000;
+      liveChartMsRef.current = initialChartMs;
 
+      // Canonical Lxns conversion (shared verbatim with offline renderer in src/highlight.ts)
+      const calcMusicSec = (chartMs: number) =>
+        chartMsToMusicSec(chartMs, clipWindow.leadInMs, clipWindow.firstMs, clipWindow.musicOffsetMs);
+      const calcChartMs = (musicSec: number) =>
+        musicSecToChartMs(musicSec, clipWindow.leadInMs, clipWindow.firstMs, clipWindow.musicOffsetMs);
+
+      // Non-blocking hit-sound AudioManager init in parallel — NEVER blocks music start!
+      let activeAudioMgr: AudioManager | null = null;
+      let hitSoundsReady = false;
       if (sfxEnabled) {
-        if (!audioCtxRef.current) {
-          audioCtxRef.current = new AudioContext();
-        }
-        if (audioCtxRef.current.state === "suspended") {
-          await audioCtxRef.current.resume().catch(() => {});
-        }
-        if (!isCurrent()) return;
-        if (!audioMgrRef.current) {
-          const mgr = new AudioManager({
-            audioContext: audioCtxRef.current,
-            outputNode: audioCtxRef.current.destination,
-            initialVolume: data.settings.sfxVolume * 0.65,
-            initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
-          });
-          await mgr.init();
+        const acquired = acquireSharedAudioManager(sfxVolRef.current, (mgr) => {
           if (!isCurrent()) return;
-          mgr.setEnabled(true);
-          mgr.setJudgeVolume(data.settings.sfxVolume * 0.9);
-          audioMgrRef.current = mgr;
-        } else {
-          audioMgrRef.current.setEnabled(true);
-          audioMgrRef.current.setVolume(data.settings.sfxVolume * 0.65);
-          audioMgrRef.current.setJudgeVolume(data.settings.sfxVolume * 0.9);
-        }
+          activeAudioMgr = mgr;
+          hitSoundsReady = true;
+          mgr.reset(liveChartMsRef.current, true);
+        });
+        activeAudioMgr = acquired.mgr;
+        hitSoundsReady = acquired.ready;
+      }
+
+      // Use already-decoded AudioBuffer from RAM if ready (instant <5ms!), else fetch & decode
+      let audioBuffer = getCachedMusicAudioBuffer(activeEntry.lxnsMusicId);
+      if (!audioBuffer) {
+        setIsBuffering(true);
+        audioBuffer = await loadMusicAudioBuffer(activeEntry.lxnsMusicId);
+        if (!isCurrent()) return;
       }
 
       let audioStarted = false;
-      if (audioEl && isCurrent()) {
-        const seekRes = await prepareAndSeekAudio(audioEl, targetUrl, targetAudioSec, ac.signal);
-        if (!isCurrent()) return;
-        audioEl.volume = Math.max(0, Math.min(1, data.settings.musicVolume));
-        if (seekRes.ok) {
-          try {
-            await audioEl.play();
-            audioStarted = isCurrent() && !audioEl.paused;
-          } catch {
-            audioStarted = false;
-          }
+      const targetMusicSec = calcMusicSec(initialChartMs);
+      liveMusicTimeRef.current = targetMusicSec;
+
+      if (audioBuffer && isCurrent()) {
+        audioStarted = await player.startAt(audioBuffer, targetMusicSec, {
+          volume: musicVolRef.current,
+          fadeInSec: 0.015,
+        });
+        if (!isCurrent()) {
+          player.stop(true);
+          return;
         }
       }
 
-      if (!isCurrent()) {
-        audioEl?.pause();
-        return;
+      setIsBuffering(false);
+      clockSourceRef.current = audioStarted ? "webaudio" : "raf";
+
+      if (sfxEnabled && activeAudioMgr && hitSoundsReady) {
+        activeAudioMgr.reset(initialChartMs, true);
       }
 
-      if (sfxEnabled) {
-        audioMgrRef.current?.reset(clipWindow.startChartMs + startOffset * 1000, true);
-      }
-
-      let startWall = performance.now() - startOffset * 1000;
-      let isLoopSeeking = false;
+      const audioCtx = getSharedAudioContext();
+      let lastOffset = startOffset;
+      let fallbackWallStart = performance.now() - startOffset * 1000;
 
       const tick = (now: number) => {
         if (!isCurrent()) return;
+
+        const outputTime = getAudioContextOutputTime(audioCtx);
         let offsetSec: number;
-        if (
-          audioStarted &&
-          !isLoopSeeking &&
-          audioEl &&
-          !audioEl.paused &&
-          Number.isFinite(audioEl.currentTime) &&
-          audioEl.currentTime >= clipWindow.musicStartSec - 0.15
-        ) {
-          offsetSec = audioEl.currentTime - clipWindow.musicStartSec;
+
+        if (audioStarted && player.isPlaying) {
+          if (player.isAudibleAt(outputTime)) {
+            const musicSec = player.getMusicTimeSec(outputTime);
+            liveMusicTimeRef.current = musicSec;
+            const currentChartMs = calcChartMs(musicSec);
+            const rawOffset = (currentChartMs - clipWindow.startChartMs) / 1000;
+            // Strictly monotonic within clip (prevents micro-jitter snapbacks)
+            offsetSec = Math.max(lastOffset, rawOffset);
+          } else {
+            // Exact Lxns three-state handoff: hold playhead cleanly during 25ms hardware lead-in!
+            offsetSec = lastOffset;
+          }
         } else {
-          offsetSec = (now - startWall) / 1000;
+          offsetSec = Math.max(lastOffset, (now - fallbackWallStart) / 1000);
+          liveMusicTimeRef.current = calcMusicSec(clipWindow.startChartMs + offsetSec * 1000);
         }
 
         if (offsetSec >= clipDurationSec) {
           offsetSec = 0;
-          startWall = now;
-          audioMgrRef.current?.reset(clipWindow.startChartMs, true);
-          if (audioEl && audioEl.readyState >= 1) {
-            isLoopSeeking = true;
-            try {
-              audioEl.currentTime = Math.max(0, clipWindow.musicStartSec);
-            } catch {
-              // ignore
-            }
-            window.setTimeout(() => {
-              isLoopSeeking = false;
-            }, 80);
+          lastOffset = 0;
+          fallbackWallStart = now;
+          const loopChartMs = clipWindow.startChartMs;
+          liveChartMsRef.current = loopChartMs;
+          const loopMusicSec = calcMusicSec(loopChartMs);
+          liveMusicTimeRef.current = loopMusicSec;
+          if (activeAudioMgr && hitSoundsReady) {
+            activeAudioMgr.reset(loopChartMs, true);
           }
+          if (audioBuffer) {
+            void player.startAt(audioBuffer, loopMusicSec, {
+              volume: musicVolRef.current,
+              fadeInSec: 0.015,
+            });
+          }
+        } else {
+          lastOffset = Math.max(0, offsetSec);
         }
 
         const clampedOffset = Math.max(0, offsetSec);
+        const currentChartMs = clipWindow.startChartMs + clampedOffset * 1000;
+        liveChartMsRef.current = currentChartMs;
         setPlayOffsetSec(clampedOffset);
-        drawFrameAt(clampedOffset);
+        drawFrameAtRef.current(clampedOffset);
 
         if (
           sfxEnabled &&
-          audioMgrRef.current &&
-          audioCtxRef.current &&
-          preparedEventsRef.current.length > 0
+          activeAudioMgr &&
+          hitSoundsReady &&
+          preparedEventsRef.current.length > 0 &&
+          (!audioStarted || player.isAudibleAt(outputTime))
         ) {
-          const currentChartMs = clipWindow.startChartMs + clampedOffset * 1000;
-          audioMgrRef.current.schedule(preparedEventsRef.current, currentChartMs, 1);
+          activeAudioMgr.schedule(preparedEventsRef.current, currentChartMs, 1, 1500, outputTime);
         }
 
         rafId = requestAnimationFrame(tick);
@@ -545,8 +610,9 @@ export function StagePreview({
       disposed = true;
       ac.abort();
       cancelAnimationFrame(rafId);
-      audioEl?.pause();
-      audioMgrRef.current?.reset(undefined, true);
+      setIsBuffering(false);
+      player.stop(true);
+      resetSharedAudioManager(undefined);
     };
   }, [
     isPlaying,
@@ -555,13 +621,12 @@ export function StagePreview({
     activeEntry?.lxnsChartId,
     activeEntry?.lxnsMusicId,
     clipWindow?.startChartMs,
-    clipWindow?.musicStartSec,
+    clipWindow?.leadInMs,
+    clipWindow?.firstMs,
+    clipWindow?.musicOffsetMs,
     clipDurationSec,
     sfxEnabled,
     previewSlide,
-    data.settings.musicVolume,
-    data.settings.sfxVolume,
-    drawFrameAt,
   ]);
 
   // Pointer-event scrubbing on waveform (ZERO React data churn / ZERO audio restart during drag)
@@ -583,11 +648,11 @@ export function StagePreview({
       cancelAnimationFrame(dragPreviewRafRef.current);
       dragPreviewRafRef.current = requestAnimationFrame(() => {
         if (!chart) return;
-        const win = selectHighlightWindow(chart, clipDurationSec, sec);
-        drawFrameAt(0, win.startChartMs);
+        const win = selectHighlightWindow(chart, clipDurationSec, sec, musicOffsetMsRef.current);
+        drawFrameAtRef.current(0, win.startChartMs);
       });
     },
-    [chart, clipDurationSec, drawFrameAt],
+    [chart, clipDurationSec],
   );
 
   const handleWaveformPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -599,7 +664,6 @@ export function StagePreview({
     isDraggingRef.current = true;
     wasPlayingBeforeDragRef.current = isPlaying;
 
-    // Synchronously halt playback & hit sounds before scrubbing
     stopPlaybackSync();
     if (isPlaying) {
       setIsPlaying(false);
@@ -628,7 +692,7 @@ export function StagePreview({
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     } catch {
-      // ignore if capture already released
+      // ignore
     }
 
     const finalSec = dragStartSecRef.current;
@@ -647,10 +711,10 @@ export function StagePreview({
     }
   };
 
-  // Pure-frontend single-clip MediaRecorder export (zero server, zero FFmpeg)
+  // Pure-frontend single-clip MediaRecorder export (uses Web Audio AudioBufferSourceNode directly!)
   const handleBrowserRecordClip = async () => {
     const canvas = mainCanvasRef.current;
-    if (!canvas || !activeEntry || isRecording) return;
+    if (!canvas || !activeEntry || !clipWindow || isRecording) return;
 
     let mimeChoice: { mimeType: string; ext: string };
     try {
@@ -670,16 +734,15 @@ export function StagePreview({
     let rafId = 0;
     let recorder: MediaRecorder | null = null;
     let recAudioCtx: AudioContext | null = null;
-    let recAudioEl: HTMLAudioElement | null = null;
+    let recSource: AudioBufferSourceNode | null = null;
     let recAudioMgr: AudioManager | null = null;
-    const recAc = new AbortController();
 
     const cleanup = () => {
-      recAc.abort();
       cancelAnimationFrame(rafId);
-      if (recAudioEl) {
-        recAudioEl.pause();
-        recAudioEl.src = "";
+      try {
+        recSource?.stop();
+      } catch {
+        // ignore
       }
       recAudioMgr?.reset(undefined, true);
       if (recAudioCtx) {
@@ -706,8 +769,16 @@ export function StagePreview({
       const videoStream = canvas.captureStream(30);
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-      const musicStartSec = clipWindow?.musicStartSec ?? activeEntry.clipStartSec ?? 0;
-      const startChartMs = clipWindow?.startChartMs ?? 0;
+      const musicStartSec = chartMsToMusicSec(
+        clipWindow.startChartMs,
+        clipWindow.leadInMs,
+        clipWindow.firstMs,
+        clipWindow.musicOffsetMs,
+      );
+      const startChartMs = clipWindow.startChartMs;
+
+      const audioBuffer = await loadMusicAudioBuffer(activeEntry.lxnsMusicId);
+      if (cancelled) return;
 
       try {
         recAudioCtx = new AudioContext();
@@ -716,32 +787,35 @@ export function StagePreview({
         }
         const dest = recAudioCtx.createMediaStreamDestination();
 
-        recAudioEl = new Audio();
-        recAudioEl.crossOrigin = "anonymous";
-        recAudioEl.preload = "auto";
-        await prepareAndSeekAudio(
-          recAudioEl,
-          getMusicAudioUrl(activeEntry.lxnsMusicId),
-          musicStartSec,
-          recAc.signal,
-        );
-        const musicGain = recAudioCtx.createGain();
-        musicGain.gain.value = Math.max(0, Math.min(1, data.settings.musicVolume ?? 0.78));
-        const srcNode = recAudioCtx.createMediaElementSource(recAudioEl);
-        srcNode.connect(musicGain);
-        musicGain.connect(dest);
-        musicGain.connect(recAudioCtx.destination);
+        if (audioBuffer) {
+          // Re-create buffer on recording AudioContext cleanly
+          const cloned = recAudioCtx.createBuffer(
+            audioBuffer.numberOfChannels,
+            audioBuffer.length,
+            audioBuffer.sampleRate,
+          );
+          for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+            cloned.copyToChannel(audioBuffer.getChannelData(ch), ch);
+          }
+          recSource = recAudioCtx.createBufferSource();
+          recSource.buffer = cloned;
+          const musicGain = recAudioCtx.createGain();
+          musicGain.gain.value = Math.max(0, Math.min(1, musicVolRef.current));
+          recSource.connect(musicGain);
+          musicGain.connect(dest);
+          musicGain.connect(recAudioCtx.destination);
+        }
 
         if (sfxEnabled) {
           recAudioMgr = new AudioManager({
             audioContext: recAudioCtx,
             outputNode: dest,
-            initialVolume: (data.settings.sfxVolume ?? 0.42) * 0.65,
+            initialVolume: (sfxVolRef.current ?? 0.42) * 0.65,
             initialTimingOffset: ANSWER_SOUND_BASE_OFFSET_MS,
           });
           await recAudioMgr.init();
           recAudioMgr.setEnabled(true);
-          recAudioMgr.setJudgeVolume((data.settings.sfxVolume ?? 0.42) * 0.9);
+          recAudioMgr.setJudgeVolume((sfxVolRef.current ?? 0.42) * 0.9);
           recAudioMgr.reset(startChartMs, true);
         }
 
@@ -774,41 +848,33 @@ export function StagePreview({
         };
       });
 
-      drawFrameAt(0);
+      drawFrameAtRef.current(0);
       recorder.start(250);
       setRecordNotice(`正在录制 ${clipDurationSec}s 试看片段...`);
 
-      if (recAudioEl) {
-        try {
-          await recAudioEl.play();
-        } catch {
-          // continue visual recording
-        }
+      const recStartCtxTime = recAudioCtx ? recAudioCtx.currentTime + 0.025 : 0;
+      if (recSource && recAudioCtx) {
+        const when = musicStartSec < 0 ? recStartCtxTime + -musicStartSec : recStartCtxTime;
+        const off = musicStartSec < 0 ? 0 : Math.max(0, musicStartSec);
+        recSource.start(when, off);
       }
-
       const startWall = performance.now();
 
       const tickRec = (now: number) => {
         if (cancelled) return;
-        let offsetSec: number;
-        if (
-          recAudioEl &&
-          !recAudioEl.paused &&
-          Number.isFinite(recAudioEl.currentTime) &&
-          recAudioEl.currentTime >= musicStartSec - 0.1
-        ) {
-          offsetSec = recAudioEl.currentTime - musicStartSec;
-        } else {
-          offsetSec = (now - startWall) / 1000;
-        }
+        const offsetSec =
+          recAudioCtx && recSource
+            ? Math.max(0, getAudioContextOutputTime(recAudioCtx) - recStartCtxTime)
+            : (now - startWall) / 1000;
 
         const clamped = Math.max(0, Math.min(clipDurationSec, offsetSec));
         setPlayOffsetSec(clamped);
         setRecordPct(Math.round((clamped / Math.max(0.1, clipDurationSec)) * 100));
-        drawFrameAt(clamped);
+        drawFrameAtRef.current(clamped);
 
         if (sfxEnabled && recAudioMgr && preparedEventsRef.current.length > 0) {
-          recAudioMgr.schedule(preparedEventsRef.current, startChartMs + clamped * 1000, 1);
+          const outT = recAudioCtx ? getAudioContextOutputTime(recAudioCtx) : undefined;
+          recAudioMgr.schedule(preparedEventsRef.current, startChartMs + clamped * 1000, 1, 1500, outT);
         }
 
         if (offsetSec >= clipDurationSec) {
@@ -882,164 +948,172 @@ export function StagePreview({
         )}
       </div>
 
-      {/* Audio element & Transport + Scrubbable Waveform */}
+      {/* Transport + Scrubbable Waveform (Web Audio synced) */}
       {activeEntry && !previewSlide && (
-        <>
-          <audio ref={audioElRef} preload="metadata" crossOrigin="anonymous" />
+        <div
+          className={
+            compact
+              ? "flex flex-col gap-2"
+              : "w-full max-w-[960px] rounded-xl border border-border bg-card px-3.5 py-2.5 flex flex-col gap-2.5"
+          }
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                variant="default"
+                size={compact ? "sm" : "default"}
+                disabled={isRecording}
+                onClick={() => setIsPlaying((p) => !p)}
+                data-testid="stage-play-btn"
+              >
+                {isBuffering ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isPlaying ? (
+                  <Pause className="h-3.5 w-3.5" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {isBuffering
+                  ? "缓冲中..."
+                  : isPlaying
+                    ? "暂停"
+                    : compact
+                      ? "播放"
+                      : `播放 ${clipDurationSec}s 片段`}
+              </Button>
 
-          <div
-            className={
-              compact
-                ? "flex flex-col gap-2"
-                : "w-full max-w-[960px] rounded-xl border border-border bg-card px-3.5 py-2.5 flex flex-col gap-2.5"
-            }
-          >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <Button
-                  variant="default"
-                  size={compact ? "sm" : "default"}
-                  disabled={isRecording}
-                  onClick={() => setIsPlaying((p) => !p)}
-                  data-testid="stage-play-btn"
-                >
-                  {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  {isPlaying ? "暂停" : compact ? "播放" : `播放 ${clipDurationSec}s 片段`}
-                </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isRecording}
+                onClick={() => {
+                  stopPlaybackSync();
+                  setPlayOffsetSec(0);
+                  if (isPlaying) {
+                    setIsPlaying(false);
+                    window.setTimeout(() => setIsPlaying(true), 0);
+                  }
+                }}
+                title="回到片段开头"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {!compact && "重播"}
+              </Button>
 
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={isRecording}
-                  onClick={() => {
-                    stopPlaybackSync();
-                    setPlayOffsetSec(0);
-                    if (isPlaying) {
-                      setIsPlaying(false);
-                      window.setTimeout(() => setIsPlaying(true), 0);
-                    }
-                  }}
-                  title="回到片段开头"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {!compact && "重播"}
-                </Button>
+              <Button
+                variant={sfxEnabled ? "secondary" : "ghost"}
+                size="sm"
+                disabled={isRecording}
+                onClick={() => setSfxEnabled((v) => !v)}
+                title="开关打击音预览"
+              >
+                {sfxEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                {!compact && (sfxEnabled ? "打击音 开" : "打击音 关")}
+              </Button>
 
-                <Button
-                  variant={sfxEnabled ? "secondary" : "ghost"}
-                  size="sm"
-                  disabled={isRecording}
-                  onClick={() => setSfxEnabled((v) => !v)}
-                  title="开关打击音预览"
-                >
-                  {sfxEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                  {!compact && (sfxEnabled ? "打击音 开" : "打击音 关")}
-                </Button>
-
-                {!compact &&
-                  (!isRecording ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleBrowserRecordClip()}
-                      title="纯浏览器录制当前单曲试看片段（无需服务器或 FFmpeg）"
-                    >
-                      <Video className="h-3.5 w-3.5" />
-                      浏览器导出试看片段
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={() => cancelRecordRef.current?.()}
-                    >
-                      <Square className="h-3 w-3" />
-                      录制中 {recordPct}% (取消)
-                    </Button>
-                  ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span
-                  className="rounded-md bg-secondary px-2 py-1 font-mono text-[11px] font-semibold text-foreground tabular-nums"
-                  data-testid="stage-time-readout"
-                >
-                  {clipStartAudioSec.toFixed(1)}s → {(clipStartAudioSec + clipDurationSec).toFixed(1)}s
-                  {!compact && ` (${playOffsetSec.toFixed(1)}s / ${clipDurationSec}s)`}
-                </span>
-                {!compact && (
+              {!compact &&
+                (!isRecording ? (
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={isRecording || activeEntry.clipStartSec === undefined}
-                    onClick={() => {
-                      onChangeClipStart(undefined);
-                      setPlayOffsetSec(0);
-                    }}
-                    title="恢复按 Note 密度自动选择的高潮起点"
+                    onClick={() => void handleBrowserRecordClip()}
+                    title="纯浏览器录制当前单曲试看片段（无需服务器或 FFmpeg）"
                   >
-                    <Sparkles className="h-3 w-3" />
-                    自动高潮
+                    <Video className="h-3.5 w-3.5" />
+                    浏览器导出试看片段
                   </Button>
-                )}
-              </div>
+                ) : (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => cancelRecordRef.current?.()}
+                  >
+                    <Square className="h-3 w-3" />
+                    录制中 {recordPct}% (取消)
+                  </Button>
+                ))}
             </div>
 
-            {recordNotice && (
-              <div className="text-[11px] font-medium text-sky-500">{recordNotice}</div>
-            )}
-
-            {/* Pointer-Captured Scrubbable Waveform */}
-            <div
-              ref={waveformRef}
-              data-testid="stage-waveform"
-              className={`relative w-full ${compact ? "h-11" : "h-14"} rounded-lg bg-background border border-border overflow-hidden cursor-ew-resize select-none touch-none`}
-              onPointerDown={handleWaveformPointerDown}
-              onPointerMove={handleWaveformPointerMove}
-              onPointerUp={finishWaveformDrag}
-              onPointerCancel={finishWaveformDrag}
-            >
-              <div className="flex h-full w-full items-end gap-[1.5px] px-1.5 pt-2 pb-1">
-                {(density?.buckets ?? new Array(80).fill(1)).map((val, idx) => {
-                  const sec = idx * (density?.bucketSec ?? 1);
-                  const inClip = sec >= clipStartAudioSec && sec <= clipStartAudioSec + clipDurationSec;
-                  const hPct = density ? Math.max(8, Math.round((val / density.maxDensity) * 100)) : 20;
-                  return (
-                    <div
-                      key={idx}
-                      className={`flex-1 rounded-t-[2px] ${
-                        inClip ? "bg-sky-400" : "bg-[var(--track)] opacity-80"
-                      }`}
-                      style={{ height: `${hPct}%` }}
-                    />
-                  );
-                })}
-              </div>
-              <div
-                className="pointer-events-none absolute top-0 bottom-0 bg-sky-400/15 border-l-2 border-r-2 border-sky-400"
-                style={{ left: `${winLeftPct}%`, width: `${winWidthPct}%` }}
-              />
-              <div
-                className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
-                style={{ left: `${playheadPct}%` }}
-              />
+            <div className="flex items-center gap-2">
+              <span
+                className="rounded-md bg-secondary px-2 py-1 font-mono text-[11px] font-semibold text-foreground tabular-nums"
+                data-testid="stage-time-readout"
+              >
+                {clipStartAudioSec.toFixed(1)}s → {(clipStartAudioSec + clipDurationSec).toFixed(1)}s
+                {!compact && ` (${playOffsetSec.toFixed(1)}s / ${clipDurationSec}s)`}
+              </span>
+              {!compact && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isRecording || activeEntry.clipStartSec === undefined}
+                  onClick={() => {
+                    onChangeClipStart(undefined);
+                    setPlayOffsetSec(0);
+                  }}
+                  title="恢复按 Note 密度自动选择的高潮起点"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  自动高潮
+                </Button>
+              )}
             </div>
-
-            {!compact && (
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                <span>拖动或点击蓝色区间调整截取起点（松手后自动精准定位，无卡顿重播）</span>
-                <span>
-                  {dragStartSec !== null
-                    ? `拖动中 ${dragStartSec.toFixed(1)}s`
-                    : activeEntry.clipStartSec !== undefined
-                      ? "手动选段"
-                      : "自动高潮推荐"}
-                  {leadInInfo ? ` · ${leadInInfo}` : ""}
-                </span>
-              </div>
-            )}
           </div>
-        </>
+
+          {recordNotice && (
+            <div className="text-[11px] font-medium text-sky-500">{recordNotice}</div>
+          )}
+
+          {/* Pointer-Captured Scrubbable Waveform */}
+          <div
+            ref={waveformRef}
+            data-testid="stage-waveform"
+            className={`relative w-full ${compact ? "h-11" : "h-14"} rounded-lg bg-background border border-border overflow-hidden cursor-ew-resize select-none touch-none`}
+            onPointerDown={handleWaveformPointerDown}
+            onPointerMove={handleWaveformPointerMove}
+            onPointerUp={finishWaveformDrag}
+            onPointerCancel={finishWaveformDrag}
+          >
+            <div className="flex h-full w-full items-end gap-[1.5px] px-1.5 pt-2 pb-1">
+              {(density?.buckets ?? new Array(80).fill(1)).map((val, idx) => {
+                const sec = idx * (density?.bucketSec ?? 1);
+                const inClip = sec >= clipStartAudioSec && sec <= clipStartAudioSec + clipDurationSec;
+                const hPct = density ? Math.max(8, Math.round((val / density.maxDensity) * 100)) : 20;
+                return (
+                  <div
+                    key={idx}
+                    className={`flex-1 rounded-t-[2px] ${
+                      inClip ? "bg-sky-400" : "bg-[var(--track)] opacity-80"
+                    }`}
+                    style={{ height: `${hPct}%` }}
+                  />
+                );
+              })}
+            </div>
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 bg-sky-400/15 border-l-2 border-r-2 border-sky-400"
+              style={{ left: `${winLeftPct}%`, width: `${winWidthPct}%` }}
+            />
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
+              style={{ left: `${playheadPct}%` }}
+            />
+          </div>
+
+          {!compact && (
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>Web Audio 硬件时钟同步 · 拖动蓝色区间即时定位，切换皮肤不断音</span>
+              <span>
+                {dragStartSec !== null
+                  ? `拖动中 ${dragStartSec.toFixed(1)}s`
+                  : activeEntry.clipStartSec !== undefined
+                    ? "手动选段"
+                    : "自动高潮推荐"}
+                {leadInInfo ? ` · ${leadInInfo}` : ""}
+              </span>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
