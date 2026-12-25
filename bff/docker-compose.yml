@@ -1,0 +1,22 @@
+services:
+  bff:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+    container_name: b50-studio-bff
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: "9070"
+      HOST: "0.0.0.0"
+      DATA_DIR: "/data"
+      PUBLIC_BASE_URL: "https://b50.bakapiano.com"
+    ports:
+      - "127.0.0.1:9070:9070"
+    volumes:
+      - ./data:/data
+    mem_limit: 256m
+    cpus: "0.5"

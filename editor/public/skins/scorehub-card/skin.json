@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "scorehub-card",
+  "name": "Score Hub B50 卡片",
+  "author": "maimai Score Hub",
+  "version": "1.0.0",
+  "description": "1:1 replica of maimai Score Hub's iconic Best 50 export card, player nameplate (姓名框), DX Rating tiers, and pastel aurora backdrop.",
+  "layoutPreset": "scorehub",
+  "baseWidth": 1920,
+  "baseHeight": 1080,
+  "colors": {
+    "title": "#1e1b4b",
+    "subText": "#334155",
+    "mutedText": "#64748b",
+    "rating": "#7c81ff",
+    "b15Accent": "#6366f1",
+    "b35Accent": "#ec4899",
+    "cardBg": "rgba(255, 255, 255, 0.90)",
+    "cardBorder": "rgba(124, 129, 255, 0.36)",
+    "commentBg": "rgba(255, 255, 255, 0.88)",
+    "stageRing": "rgba(255, 255, 255, 0.92)",
+    "difficulties": {
+      "0": "#6fe163",
+      "1": "#f8df3a",
+      "2": "#fc4255",
+      "3": "#9a15ff",
+      "4": "#dc9fff"
+    }
+  },
+  "background": {
+    "mode": "image",
+    "image": "assets/bg_scorehub.jpg",
+    "blurPx": 0,
+    "brightness": 1.0,
+    "saturate": 1.0,
+    "vignetteEnabled": false,
+    "gradientStops": ["#7c81ff", "#c1f7e1", "#ffffff"]
+  },
+  "chartStage": {
+    "x": 924,
+    "y": 68,
+    "size": 944,
+    "clipCircle": true,
+    "backdropColor": "rgba(12, 16, 30, 0.92)",
+    "ringColor": "rgba(255, 255, 255, 0.92)",
+    "ringWidth": 6
+  },
+  "scorehub": {
+    "plateX": 48,
+    "plateY": 38,
+    "plateScale": 1.03,
+    "cardX": 48,
+    "cardY": 244,
+    "cardScale": 3.12,
+    "plateImage": "assets/plate.png",
+    "avatarPlaceholderImage": "assets/avatar_placeholder.png",
+    "nameBgImage": "assets/name_bg.png",
+    "shougouImage": "assets/shougou.png",
+    "classRankImage": "assets/class_rank.png",
+    "designBarImage": "assets/design_bar.png",
+    "cardBgByDifficulty": {
+      "0": "assets/cards/0.png",
+      "1": "assets/cards/1.png",
+      "2": "assets/cards/2.png",
+      "3": "assets/cards/3.png",
+      "4": "assets/cards/4.png"
+    },
+    "ratingBarDir": "assets/rating_bars",
+    "ratingDigitDir": "assets/rating_digits",
+    "dxStarDir": "assets/dx_stars"
+  },
+  "slots": {
+    "rankBadge": { "imageDir": "assets/badges/", "visible": true },
+    "statusBadges": { "imageDir": "assets/badges/", "visible": true },
+    "commentBox": {
+      "x": 48,
+      "y": 608,
+      "width": 824,
+      "height": 348,
+      "fontSize": 25,
+      "radius": 22,
+      "color": "#1e293b",
+      "bgColor": "rgba(255, 255, 255, 0.90)",
+      "borderColor": "rgba(124, 129, 255, 0.36)",
+      "visible": true
+    },
+    "footer": {
+      "x": 48,
+      "y": 976,
+      "maxWidth": 824,
+      "fontSize": 22,
+      "visible": true
+    },
+    "progressBar": {
+      "visible": true,
+      "height": 6,
+      "color": "#7c81ff",
+      "bgColor": "rgba(124, 129, 255, 0.22)"
+    }
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "id": "maigen-circle",
+  "name": "mai-gen CiRCLE (2026主题)",
+  "author": "Nick-bit233 (mai-gen-videob50) / maimai Score Hub",
+  "version": "1.0.0",
+  "description": "maimai DX CiRCLE 2026 visual theme adapted from Nick-bit233/mai-gen-videob50 with orbital pink/lime backdrop, CiRCLE OP/ED frame, cabinet mascot stage, and sprite score cards.",
+  "layoutPreset": "maigen",
+  "baseWidth": 1920,
+  "baseHeight": 1080,
+  "colors": {
+    "title": "#ffffff",
+    "subText": "#ffffff",
+    "mutedText": "#fce7f3",
+    "rating": "#fde047",
+    "b15Accent": "#002de8",
+    "b35Accent": "#ff5db1",
+    "cardBg": "rgba(44, 10, 56, 0.80)",
+    "cardBorder": "rgba(255, 255, 255, 0.42)",
+    "commentBg": "rgba(44, 10, 56, 0.62)",
+    "stageRing": "rgba(118, 118, 118, 0.55)",
+    "difficulties": {
+      "0": "#22c55e",
+      "1": "#eab308",
+      "2": "#ef4444",
+      "3": "#9333ea",
+      "4": "#e2e8f0"
+    }
+  },
+  "background": {
+    "mode": "image",
+    "image": "assets/bg_circle.jpg",
+    "blurPx": 0,
+    "brightness": 0.88,
+    "saturate": 1.04,
+    "vignetteEnabled": false,
+    "contentFrameImage": "assets/content_base_maimai.png",
+    "introBgImage": "assets/intro_base_maimai_circle.png",
+    "introTextStyle": {
+      "color": "#ffffff",
+      "strokeColor": "#000000",
+      "strokeWidth": 5,
+      "fontSize": 44,
+      "align": "center"
+    },
+    "gradientStops": ["#ff79c6", "#ffaede", "#ffd7ef"]
+  },
+  "chartStage": {
+    "x": 175,
+    "y": 355,
+    "size": 540,
+    "clipCircle": true,
+    "backdropColor": "rgba(8, 12, 22, 0.96)",
+    "ringColor": "rgba(118, 118, 118, 0.65)",
+    "ringWidth": 2
+  },
+  "maigenCard": {
+    "x": 940,
+    "y": 170,
+    "scale": 0.55,
+    "headerX": 940,
+    "headerY": 100,
+    "headerFontSize": 50,
+    "headerStrokeColor": "#000000",
+    "headerStrokeWidth": 6,
+    "cardBgByDifficulty": {
+      "0": "assets/cards/0.png",
+      "1": "assets/cards/1.png",
+      "2": "assets/cards/2.png",
+      "3": "assets/cards/3.png",
+      "4": "assets/cards/4.png"
+    },
+    "achievementNumberDir": "assets/numbers/achievement",
+    "levelNumberDir": "assets/numbers/level",
+    "starImages": {
+      "0": "assets/stars/0.png",
+      "1": "assets/stars/1.png",
+      "3": "assets/stars/3.png",
+      "5": "assets/stars/5.png"
+    }
+  },
+  "slots": {
+    "topBadges": { "x": 940, "y": 100, "visible": true },
+    "jacket": { "x": 964, "y": 199, "size": 219, "radius": 8, "visible": true },
+    "rankBadge": { "imageDir": "assets/badges/", "visible": true },
+    "statusBadges": { "imageDir": "assets/badges/", "visible": true },
+    "commentBox": {
+      "x": 1037,
+      "y": 608,
+      "width": 710,
+      "height": 355,
+      "fontSize": 28,
+      "color": "#ffffff",
+      "strokeColor": "#000000",
+      "strokeWidth": 4,
+      "visible": true
+    },
+    "footer": {
+      "x": 960,
+      "y": 1044,
+      "maxWidth": 880,
+      "fontSize": 21,
+      "color": "#ffffff",
+      "strokeColor": "#000000",
+      "strokeWidth": 4,
+      "visible": true
+    },
+    "progressBar": {
+      "visible": true,
+      "height": 6,
+      "color": "#002de8",
+      "bgColor": "rgba(0, 0, 0, 0.25)"
+    }
+  }
+}

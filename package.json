@@ -1,0 +1,26 @@
+{
+  "name": "maimai-b50-video-template",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline maimai DX B50 video renderer powered by @lxns-network/maimai-chart-engine, @napi-rs/canvas, FFmpeg, and GitHub Actions.",
+  "scripts": {
+    "local": "node scripts/local-studio.mjs",
+    "dev:local": "node scripts/local-dev.mjs",
+    "render:clip": "tsx src/render-clip-cli.ts",
+    "render:intro": "tsx src/render-intro-cli.ts",
+    "render:shard": "tsx src/render-shard.ts",
+    "merge": "tsx src/merge.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.73",
+    "jszip": "^3.10.2",
+    "ts-pattern": "^5.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

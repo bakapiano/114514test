@@ -1,0 +1,12 @@
+.runtime/
+.cache/
+node_modules/
+dist-portable/
+src-tauri/target/
+src-tauri/gen/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.pdb
+*.zip
