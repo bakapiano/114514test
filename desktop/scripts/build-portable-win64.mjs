@@ -12,8 +12,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +24,6 @@ const DIST_BASE = join(DESKTOP_DIR, "dist-portable");
 const PORTABLE_NAME = "maimai-b50-video-studio";
 const STAGE_DIR = join(DIST_BASE, PORTABLE_NAME);
 const ZIP_PATH = join(DIST_BASE, `${PORTABLE_NAME}-win64-portable.zip`);
-const SFX_EXE_PATH = join(DIST_BASE, `${PORTABLE_NAME}-win64-standalone.exe`);
 
 const RESOURCES_RUNTIME = join(STAGE_DIR, "resources", "runtime");
 const RESOURCES_APP = join(STAGE_DIR, "resources", "app");
@@ -33,8 +31,6 @@ const RESOURCES_BIN = join(RESOURCES_APP, "bin");
 
 const args = new Set(process.argv.slice(2));
 const skipTauriBuild = args.has("--skip-tauri-build");
-const skipSfx = args.has("--skip-sfx");
-const sfxOnly = args.has("--sfx-only");
 
 function log(msg) {
   console.log(`[PortableBuild] ${msg}`);
@@ -69,7 +65,7 @@ function resolveFfmpegBinary() {
   if (process.env.B50_FFMPEG_PATH && existsSync(process.env.B50_FFMPEG_PATH)) {
     return { path: realpathSync(process.env.B50_FFMPEG_PATH), source: "env:B50_FFMPEG_PATH" };
   }
-  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable/standalone size!)
+  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable zip size)
   const slimCandidate = join(DESKTOP_DIR, ".cache", "ffmpeg-slim-win64.exe");
   if (existsSync(slimCandidate) && statSync(slimCandidate).size > 1_000_000) {
     return { path: realpathSync(slimCandidate), source: "desktop/.cache/ffmpeg-slim-win64.exe" };
@@ -88,104 +84,12 @@ function dirSizeBytes(dir) {
   return total;
 }
 
-function findMakeNsis() {
-  const localAppData = process.env.LOCALAPPDATA || "";
-  const candidates = [];
-
-  if (localAppData) {
-    const tauriDir = join(localAppData, "tauri");
-    if (existsSync(tauriDir)) {
-      for (const entry of readdirSync(tauriDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && /^NSIS/i.test(entry.name)) {
-          candidates.push(join(tauriDir, entry.name, "makensis.exe"));
-        }
-      }
-    }
-  }
-  candidates.push("C:\\Program Files (x86)\\NSIS\\makensis.exe", "C:\\Program Files\\NSIS\\makensis.exe");
-
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
-  }
-
-  const res = spawnSync("where.exe", ["makensis"], { encoding: "utf8", windowsHide: true });
-  if (res.status === 0 && res.stdout) {
-    const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-    if (first && existsSync(first)) return first;
-  }
-  return null;
-}
-
-function computeStageBuildId() {
-  const hash = createHash("sha256");
-  const keyFiles = [
-    join(STAGE_DIR, "maimai-b50-video-studio.exe"),
-    join(RESOURCES_RUNTIME, "node.exe"),
-    join(RESOURCES_RUNTIME, "ffmpeg.exe"),
-    join(RESOURCES_APP, "server.mjs"),
-    join(RESOURCES_BIN, "render-clip-cli.cjs"),
-    join(RESOURCES_BIN, "render-intro-cli.cjs"),
-    join(RESOURCES_BIN, "merge.cjs"),
-    join(RESOURCES_APP, "editor", "dist", "index.html"),
-  ];
-  for (const f of keyFiles) {
-    if (existsSync(f)) {
-      hash.update(f.slice(STAGE_DIR.length));
-      hash.update(readFileSync(f));
-    }
-  }
-  return `v1.0.0-${hash.digest("hex").slice(0, 10)}`;
-}
-
-function buildStandaloneSfxExe() {
-  const makensis = findMakeNsis();
-  if (!makensis) {
-    throw new Error("makensis.exe not found (expected under %LOCALAPPDATA%\\tauri\\NSIS* or PATH)");
-  }
-  const nsiScript = join(__dirname, "standalone-sfx.nsi");
-  const iconPath = join(DESKTOP_DIR, "src-tauri", "icons", "icon.ico");
-  const buildId = computeStageBuildId();
-  rmSync(SFX_EXE_PATH, { force: true });
-
-  log(`Compiling single-file cached .exe via NSIS (LZMA solid, BUILD_ID=${buildId}): ${SFX_EXE_PATH} ...`);
-  log(`  makensis: ${makensis}`);
-  const sfxStart = Date.now();
-  execFileSync(
-    makensis,
-    [
-      "/INPUTCHARSET",
-      "UTF8",
-      "/V2",
-      `/DBUILD_ID=${buildId}`,
-      `/DSTAGE_DIR=${STAGE_DIR}`,
-      `/DICON_PATH=${iconPath}`,
-      `/DOUT_EXE=${SFX_EXE_PATH}`,
-      nsiScript,
-    ],
-    { stdio: "inherit", windowsHide: true },
-  );
-  if (!existsSync(SFX_EXE_PATH)) {
-    throw new Error(`NSIS finished without producing ${SFX_EXE_PATH}`);
-  }
-  const sfxBytes = statSync(SFX_EXE_PATH).size;
-  log(`Single-file .exe built in ${((Date.now() - sfxStart) / 1000).toFixed(1)}s (${formatMiB(sfxBytes)}, ${sfxBytes} bytes, BUILD_ID=${buildId})`);
-  return { sfxBytes, buildId };
-}
-
 async function main() {
   if (process.platform !== "win32") {
     throw new Error("build-portable-win64.mjs must be run on Windows x64.");
   }
 
   const t0 = Date.now();
-
-  if (sfxOnly) {
-    if (!existsSync(join(STAGE_DIR, "maimai-b50-video-studio.exe"))) {
-      throw new Error(`Staged portable directory not found at ${STAGE_DIR}. Run without --sfx-only first.`);
-    }
-    buildStandaloneSfxExe();
-    return;
-  }
 
   // 1. Dynamically load esbuild from desktop/node_modules
   let esbuild;
@@ -297,9 +201,7 @@ async function main() {
   mkdirSync(destCanvasRoot, { recursive: true });
   cpSync(canvasPkgSrc, join(destCanvasRoot, "canvas"), { recursive: true });
   cpSync(canvasWinSrc, join(destCanvasRoot, "canvas-win32-x64-msvc"), { recursive: true });
-  log(
-    `Copied @napi-rs/canvas + win32-x64-msvc (${formatMiB(dirSizeBytes(destCanvasRoot))})`,
-  );
+  log(`Copied @napi-rs/canvas + win32-x64-msvc (${formatMiB(dirSizeBytes(destCanvasRoot))})`);
 
   // 10. Copy chart assets, built-in skins, and editor/dist
   cpSync(join(REPO_ROOT, "assets", "chart"), join(RESOURCES_APP, "assets", "chart"), { recursive: true });
@@ -313,7 +215,7 @@ async function main() {
     "==================================================================",
     "",
     "1. 解压整个文件夹到任意路径后，直接双击 `maimai-b50-video-studio.exe` 即可启动。",
-    "2. 已内置 Node.js 22、FFmpeg（支持 NVIDIA NVENC / Intel QSV / AMD AMF / CPU 软编）、",
+    "2. 已内置 Node.js 22、精简版静态 FFmpeg（支持 NVIDIA NVENC / CPU libx264）、",
     "   谱面引擎与全部默认皮肤，无需安装任何运行库，也无需登录 GitHub。",
     "3. 请勿单独移动 `maimai-b50-video-studio.exe`（需保持同目录下 `resources/` 文件夹完整）。",
     "4. 导出的 B50 视频默认保存在同目录 `output/` 文件夹内。",
@@ -332,18 +234,10 @@ async function main() {
   });
 
   const zipBytes = statSync(ZIP_PATH).size;
-  let sfxResult = null;
-  if (!skipSfx) {
-    sfxResult = buildStandaloneSfxExe();
-  }
-
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
   log(`DONE in ${elapsedSec}s!`);
   log(`  Portable folder : ${STAGE_DIR} (${formatMiB(unpackedBytes)})`);
   log(`  Portable ZIP    : ${ZIP_PATH} (${formatMiB(zipBytes)}, ${zipBytes} bytes)`);
-  if (sfxResult !== null) {
-    log(`  Single-File EXE : ${SFX_EXE_PATH} (${formatMiB(sfxResult.sfxBytes)}, ${sfxResult.sfxBytes} bytes, BUILD_ID=${sfxResult.buildId})`);
-  }
 }
 
 main().catch((err) => {

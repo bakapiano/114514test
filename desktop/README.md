@@ -63,16 +63,19 @@ node desktop/server.mjs --port 9075
 
 ---
 
-## Tauri v2 原生桌面打包（`desktop/src-tauri/`）
+## Tauri v2 原生桌面打包与 Windows 便携版 `.zip`（`desktop/src-tauri/`）
 
 已提供完整的 Tauri v2 工程脚手架，启动后会自动拉起 `server.mjs` 并将系统原生 WebView2 / WKWebView 导航到本地回环地址：
 
 ```bash
 cd desktop
 npm install
-npm run tauri:dev    # 启动原生桌面开发窗口
-npm run tauri:build  # 打包为本机安装包 (.msi / .exe / .dmg)
+npm run tauri:dev       # 启动原生桌面开发窗口
+npm run tauri:build     # 打包为本机安装包 (.msi / .exe / .dmg)
+npm run build:portable  # 构建 100% 独立 Windows x64 便携版 .zip（内置 Node 22 + 精简静态 FFmpeg + 引擎 + 皮肤，解压即用）
 ```
+
+> 便携版 `.zip` 产物位于 `desktop/dist-portable/maimai-b50-video-studio-win64-portable.zip`（约 58 MiB，目标 Windows 10/11 电脑无需预装 Node / FFmpeg / Git，也无需登录 GitHub）。如 `desktop/.cache/ffmpeg-slim-win64.exe` 存在（可从仓库 `ffmpeg-slim-v1` Release 下载），打包脚本会自动优先内置该 5.71 MiB 静态 FFmpeg。
 
 ---
 
