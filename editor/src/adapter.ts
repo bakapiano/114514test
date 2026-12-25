@@ -143,7 +143,7 @@ function createAdapter(config: {
 
   const label =
     config.kind === "desktop"
-      ? "Desktop 本机版"
+      ? "Desktop · 本机渲染"
       : config.kind === "web-gh-pages"
         ? "GitHub Pages"
         : "b50.bakapiano.com";
@@ -374,6 +374,36 @@ function createAdapter(config: {
   };
 }
 
+function detectInjectedDesktopAdapter(): StudioAdapter | null {
+  if (typeof window === "undefined") return null;
+
+  const injected = window.__B50_DESKTOP_API__;
+  if (injected && typeof injected.baseUrl === "string" && injected.baseUrl.trim()) {
+    return createAdapter({
+      kind: "desktop",
+      bffBaseUrl: DEFAULT_BFF_BASE_URL,
+      localApiBaseUrl: injected.baseUrl.trim(),
+      desktopVersion: injected.version,
+    });
+  }
+
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const desktopApi = params.get("desktopApi")?.trim();
+    if (desktopApi && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(desktopApi)) {
+      return createAdapter({
+        kind: "desktop",
+        bffBaseUrl: DEFAULT_BFF_BASE_URL,
+        localApiBaseUrl: desktopApi,
+      });
+    }
+  } catch {
+    // ignore malformed query
+  }
+
+  return null;
+}
+
 export function detectStudioAdapterSync(): StudioAdapter {
   if (typeof window === "undefined") {
     return createAdapter({
@@ -383,15 +413,8 @@ export function detectStudioAdapterSync(): StudioAdapter {
     });
   }
 
-  const injected = window.__B50_DESKTOP_API__;
-  if (injected && typeof injected.baseUrl === "string") {
-    return createAdapter({
-      kind: "desktop",
-      bffBaseUrl: DEFAULT_BFF_BASE_URL,
-      localApiBaseUrl: injected.baseUrl || "/local-api",
-      desktopVersion: injected.version,
-    });
-  }
+  const desktop = detectInjectedDesktopAdapter();
+  if (desktop) return desktop;
 
   const host = window.location.hostname.toLowerCase();
   if (host === "b50.bakapiano.com") {
@@ -418,34 +441,104 @@ export function detectStudioAdapterSync(): StudioAdapter {
 }
 
 /**
- * Probes `/local-api/status` when running on 127.0.0.1 / localhost in case
- * the desktop bridge is running without injected HTML script (e.g. Vite dev proxy).
+ * Probes `/local-api/status` when running on 127.0.0.1 / localhost, and watches for
+ * late `window.__B50_DESKTOP_API__` injection (e.g. Tauri WebView2 eval/event).
  */
 export async function probeDesktopAdapter(current: StudioAdapter): Promise<StudioAdapter> {
   if (current.kind === "desktop" || typeof window === "undefined") return current;
+
+  const injected = detectInjectedDesktopAdapter();
+  if (injected) return injected;
+
   const host = window.location.hostname.toLowerCase();
   if (host !== "127.0.0.1" && host !== "localhost") return current;
 
-  const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 800);
-  try {
-    const res = await fetch("/local-api/status", { signal: ctrl.signal });
-    if (!res.ok) return current;
-    const json = (await res.json()) as Partial<DesktopStatus>;
-    if (json && json.ok && json.mode === "desktop") {
-      return createAdapter({
-        kind: "desktop",
-        bffBaseUrl: DEFAULT_BFF_BASE_URL,
-        localApiBaseUrl: "/local-api",
-        desktopVersion: json.version,
-      });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const res = await fetch("/local-api/status", { signal: ctrl.signal });
+      if (res.ok) {
+        const json = (await res.json()) as Partial<DesktopStatus>;
+        if (json && json.ok && json.mode === "desktop") {
+          return createAdapter({
+            kind: "desktop",
+            bffBaseUrl: DEFAULT_BFF_BASE_URL,
+            localApiBaseUrl: "/local-api",
+            desktopVersion: json.version,
+          });
+        }
+      }
+    } catch {
+      // not running inside desktop server yet
+    } finally {
+      window.clearTimeout(timer);
     }
-  } catch {
-    // not running inside desktop server
-  } finally {
-    window.clearTimeout(timer);
+    if (attempt === 0) {
+      await new Promise((r) => window.setTimeout(r, 400));
+    }
   }
   return current;
+}
+
+/**
+ * Subscribes to asynchronous Desktop WebView bridge detection (Tauri event, late
+ * `window.__B50_DESKTOP_API__` injection, or local `/local-api/status` probe).
+ */
+export function subscribeDesktopAdapter(
+  current: StudioAdapter,
+  onDetected: (next: StudioAdapter) => void,
+): () => void {
+  if (current.kind === "desktop" || typeof window === "undefined") {
+    return () => {};
+  }
+
+  let disposed = false;
+  let resolved = false;
+  const emit = (found: StudioAdapter) => {
+    if (disposed || resolved || found.kind !== "desktop") return;
+    resolved = true;
+    onDetected(found);
+  };
+
+  const checkInjected = () => {
+    const found = detectInjectedDesktopAdapter();
+    if (found) emit(found);
+  };
+
+  const onBridgeEvent = () => checkInjected();
+  window.addEventListener("b50-desktop-api-ready", onBridgeEvent);
+
+  void probeDesktopAdapter(current).then((detected) => {
+    if (detected.kind === "desktop") emit(detected);
+  });
+
+  // If inside Tauri WebView (`tauri.localhost` or `__TAURI_INTERNALS__`), watch briefly for late eval injection
+  const isTauriWebView =
+    window.location.hostname.toLowerCase().endsWith("tauri.localhost") ||
+    "__TAURI_INTERNALS__" in window ||
+    "__TAURI__" in window;
+
+  let pollTimer: number | null = null;
+  if (isTauriWebView) {
+    let ticks = 0;
+    pollTimer = window.setInterval(() => {
+      ticks += 1;
+      checkInjected();
+      if (resolved || ticks >= 30) {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+    }, 200);
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener("b50-desktop-api-ready", onBridgeEvent);
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
 }
 
 export function blobToBase64(blob: Blob): Promise<string> {

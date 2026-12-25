@@ -29,7 +29,7 @@ import { getBuiltinSkinManifest } from "@skin-renderer";
 import type { SkinLoadedAssets } from "@skin-types";
 import {
   detectStudioAdapterSync,
-  probeDesktopAdapter,
+  subscribeDesktopAdapter,
   type StudioAdapter,
 } from "./adapter";
 import {
@@ -81,18 +81,12 @@ export default function App() {
   const [skinVersion, setSkinVersion] = useState(0);
   const customSkinCleanupRef = useRef<(() => void) | null>(null);
 
-  // Probe desktop bridge on localhost/127.0.0.1 if not already injected
+  // Reactively watch for Desktop WebView bridge (injected script, Tauri event, or /local-api/status)
   useEffect(() => {
-    let cancelled = false;
-    probeDesktopAdapter(adapter).then((detected) => {
-      if (!cancelled && detected.kind !== adapter.kind) {
-        setAdapter(detected);
-      }
+    return subscribeDesktopAdapter(adapter, (detected) => {
+      setAdapter(detected);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  }, [adapter]);
 
   // Cleanup custom skin ObjectURLs & FontFaces on unmount
   useEffect(() => {

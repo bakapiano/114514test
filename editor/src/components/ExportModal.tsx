@@ -70,6 +70,13 @@ export function ExportModal({
   const isDesktop = adapter.kind === "desktop";
   const [tab, setTab] = useState<"local" | "github" | "manual">(isDesktop ? "local" : "github");
 
+  // Reactively switch default tab to local render if desktop bridge finishes connecting while open
+  useEffect(() => {
+    if (isDesktop) {
+      setTab("local");
+    }
+  }, [isDesktop]);
+
   // Desktop local render state
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
   const [encoder, setEncoder] = useState<string>("auto");
