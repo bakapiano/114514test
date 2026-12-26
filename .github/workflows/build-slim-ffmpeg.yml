@@ -11,10 +11,14 @@ on:
         description: "nv-codec-headers git tag (n12.1.14.0 supports broad NVIDIA drivers >= 531.61)"
         required: false
         default: "n12.1.14.0"
+      amf_tag:
+        description: "AMD AMF SDK git tag (header-only; runtime loads amfrt64.dll dynamically)"
+        required: false
+        default: "v1.4.36"
       release_tag:
         description: "GitHub Release tag to publish ffmpeg-slim-win64.exe"
         required: false
-        default: "ffmpeg-slim-v1"
+        default: "ffmpeg-slim-v2"
 
 permissions:
   contents: write
@@ -27,7 +31,8 @@ jobs:
       BUILD_ROOT: /tmp/ffmpeg-slim-build
       FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.6' }}
       NV_HEADERS_TAG: ${{ inputs.nv_codec_headers_tag || 'n12.1.14.0' }}
-      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v1' }}
+      AMF_TAG: ${{ inputs.amf_tag || 'v1.4.36' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v2' }}
 
     steps:
       - name: Checkout repository
@@ -57,7 +62,7 @@ jobs:
 
           x86_64-w64-mingw32-gcc --version
           nasm --version
-          mkdir -p "$PREFIX" "$BUILD_ROOT"
+          mkdir -p "$PREFIX/include" "$BUILD_ROOT"
 
       - name: Build static libx264 (8-bit, win32thread)
         run: |
@@ -94,6 +99,17 @@ jobs:
           make -C nv-codec-headers PREFIX="$PREFIX" install
           PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --modversion ffnvcodec
 
+      - name: Install AMD AMF headers (header-only)
+        run: |
+          cd "$BUILD_ROOT"
+          git clone --depth 1 --filter=blob:none --sparse --branch "$AMF_TAG" \
+            https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git amf
+          git -C amf sparse-checkout set amf/public/include
+          mkdir -p "$PREFIX/include/AMF"
+          cp -r amf/amf/public/include/* "$PREFIX/include/AMF/"
+          test -f "$PREFIX/include/AMF/core/Factory.h"
+          grep -E "AMF_VERSION_(MAJOR|MINOR|RELEASE)" "$PREFIX/include/AMF/core/Version.h" | head -n 6
+
       - name: Configure and build slim static FFmpeg
         run: |
           cd "$BUILD_ROOT"
@@ -126,20 +142,24 @@ jobs:
             --enable-libx264 \
             --enable-ffnvcodec \
             --enable-nvenc \
+            --enable-amf \
+            --enable-mediafoundation \
             --enable-protocol=file,pipe \
             --enable-demuxer=rawvideo,pcm_f32le,mp3,wav,mov,concat \
             --enable-indev=lavfi \
             --enable-muxer=mp4,pcm_f32le,null \
             --enable-decoder=rawvideo,wrapped_avframe,pcm_f32le,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f64le,mp3,mp3float,aac,h264 \
-            --enable-encoder=libx264,h264_nvenc,aac,pcm_f32le,wrapped_avframe \
+            --enable-encoder=libx264,h264_nvenc,h264_amf,h264_mf,aac,pcm_f32le,wrapped_avframe \
             --enable-parser=mpegaudio,aac,h264 \
             --enable-bsf=aac_adtstoasc,h264_mp4toannexb,extract_extradata,null \
-            --enable-filter=color,format,scale,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink,copy,acopy,fps,setpts,asetpts,trim,atrim
+            --enable-filter=color,format,scale,overlay,loop,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink,copy,acopy,fps,setpts,asetpts,trim,atrim
 
           # Verify required components are actually enabled before compiling
           for sym in \
             CONFIG_LIBX264_ENCODER \
             CONFIG_H264_NVENC_ENCODER \
+            CONFIG_H264_AMF_ENCODER \
+            CONFIG_H264_MF_ENCODER \
             CONFIG_AAC_ENCODER \
             CONFIG_PCM_F32LE_ENCODER \
             CONFIG_LAVFI_INDEV \
@@ -154,7 +174,10 @@ jobs:
             CONFIG_MOV_DEMUXER \
             CONFIG_CONCAT_DEMUXER \
             CONFIG_COLOR_FILTER \
+            CONFIG_FORMAT_FILTER \
             CONFIG_SCALE_FILTER \
+            CONFIG_OVERLAY_FILTER \
+            CONFIG_LOOP_FILTER \
             CONFIG_ARESAMPLE_FILTER \
             HAVE_W32THREADS; do
             if ! grep -Eq "^#define ${sym} 1$" config_components.h config.h; then
@@ -178,12 +201,19 @@ jobs:
           MIB=$(awk "BEGIN { printf \"%.2f\", $BYTES / (1024 * 1024) }")
           echo "Uncompressed size: ${BYTES} bytes (${MIB} MiB)"
 
+          # Guard size budget (< 7 MiB uncompressed)
+          MAX_BYTES=$((7 * 1024 * 1024))
+          if [ "$BYTES" -ge "$MAX_BYTES" ]; then
+            echo "ERROR: Binary size ${MIB} MiB exceeds 7.00 MiB budget!"
+            exit 1
+          fi
+
           echo "=== Imported DLLs ==="
           DLLS=$(x86_64-w64-mingw32-objdump -p "$BIN" | awk '/DLL Name:/ { print $3 }')
           echo "$DLLS"
 
           # Fail if any non-system MinGW/third-party DLL is imported
-          ALLOWED_RE='^(kernel32|msvcrt|user32|ws2_32|advapi32|ole32|bcrypt|shell32|gdi32|shlwapi|winmm|secur32|crypt32|ntdll|rpcrt4|psapi|avicap32|mfplat)\.dll$'
+          ALLOWED_RE='^(kernel32|msvcrt|user32|ws2_32|advapi32|ole32|oleaut32|bcrypt|shell32|gdi32|shlwapi|winmm|secur32|crypt32|ntdll|rpcrt4|psapi|avicap32|mfplat|mf|mfreadwrite|propsys)\.dll$'
           BAD=0
           while IFS= read -r dll; do
             [ -z "$dll" ] && continue
@@ -207,6 +237,8 @@ jobs:
           (cd "$BUILD_ROOT/out" && sha256sum ffmpeg-slim-win64.exe > ffmpeg-slim-win64.sha256)
           cat "$BUILD_ROOT/out/ffmpeg-slim-win64.sha256"
 
+          printf '%s\n' "$DLLS" > "$BUILD_ROOT/out/ffmpeg-slim-win64.dlls.txt"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -214,33 +246,127 @@ jobs:
           path: |
             /tmp/ffmpeg-slim-build/out/ffmpeg-slim-win64.exe
             /tmp/ffmpeg-slim-build/out/ffmpeg-slim-win64.sha256
+            /tmp/ffmpeg-slim-build/out/ffmpeg-slim-win64.dlls.txt
           retention-days: 30
 
+  verify-and-publish:
+    needs: build-win64
+    runs-on: windows-latest
+    env:
+      FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.6' }}
+      NV_HEADERS_TAG: ${{ inputs.nv_codec_headers_tag || 'n12.1.14.0' }}
+      AMF_TAG: ${{ inputs.amf_tag || 'v1.4.36' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v2' }}
+
+    steps:
+      - name: Download built artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-slim-win64
+          path: out
+
+      - name: Smoke test Win64 binary (encoders, ROI overlay+loop filters, stripped PATH)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = (Resolve-Path "out\ffmpeg-slim-win64.exe").Path
+          $expectedSha = ((Get-Content "out\ffmpeg-slim-win64.sha256" -Raw).Trim() -split "\s+")[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "SHA256 mismatch: expected=$expectedSha actual=$actualSha"
+          }
+          Write-Host "SHA256 verified: $actualSha"
+
+          # Run all FFmpeg smoke tests with stripped PATH (only System32) to verify zero MinGW DLL dependencies
+          $origPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          try {
+            $ver = & $bin -version 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "-version failed ($LASTEXITCODE): $ver" }
+            Write-Host ($ver | Select-Object -First 2)
+
+            $enc = (& $bin -hide_banner -encoders 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "-encoders failed ($LASTEXITCODE)" }
+            foreach ($req in @("h264_nvenc", "h264_amf", "h264_mf", "libx264", "aac", "pcm_f32le")) {
+              if ($enc -notmatch "\b$req\b") {
+                throw "Missing required encoder in -encoders output: $req"
+              }
+            }
+            Write-Host "PASS -encoders: h264_nvenc, h264_amf, h264_mf, libx264, aac, pcm_f32le"
+
+            $flt = (& $bin -hide_banner -filters 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "-filters failed ($LASTEXITCODE)" }
+            foreach ($req in @("overlay", "loop", "format", "color", "scale", "aresample")) {
+              if ($flt -notmatch "\b$req\b") {
+                throw "Missing required filter in -filters output: $req"
+              }
+            }
+            Write-Host "PASS -filters: overlay, loop, format, color, scale, aresample"
+
+            # Verify lavfi 1-frame libx264 null probe
+            & $bin -hide_banner -loglevel error -f lavfi -i "color=c=black:s=256x256:d=0.05" -frames:v 1 -pix_fmt yuv420p -c:v libx264 -f null -
+            if ($LASTEXITCODE -ne 0) { throw "lavfi libx264 probe failed ($LASTEXITCODE)" }
+            Write-Host "PASS lavfi libx264 1-frame probe"
+
+            # Verify Round 1 ROI overlay + loop + progress-bar filter_complex pipeline end-to-end
+            $tmp = Join-Path $env:TEMP "ffmpeg-slim-ci-smoke"
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            $outMp4 = Join-Path $tmp "roi_smoke.mp4"
+            $fc = "[0:v]format=yuv420p,loop=loop=-1:size=1:start=0[bg];[1:v]format=yuv420p[roi];[bg][roi]overlay=x=32:y=32:shortest=1[v1];color=c=#38bdf8:s=256x4:r=30,format=yuv420p[pb];[v1][pb]overlay=x=-256+round(256*min(1\,n/4)):y=250:shortest=1[vout]"
+            & $bin -y -hide_banner -loglevel error `
+              -f lavfi -i "color=c=#111827:s=256x256:r=30:d=0.04" `
+              -f lavfi -i "color=c=#f43f5e:s=128x128:r=30:d=0.2" `
+              -filter_complex $fc -sws_flags fast_bilinear `
+              -map "[vout]" -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +faststart $outMp4
+            if ($LASTEXITCODE -ne 0) { throw "ROI overlay+loop filter_complex smoke test failed ($LASTEXITCODE)" }
+            $mp4Len = (Get-Item $outMp4).Length
+            if ($mp4Len -lt 1000) { throw "ROI smoke MP4 too small: $mp4Len bytes" }
+            Write-Host "PASS ROI overlay+loop filter_complex -> mp4 ($mp4Len bytes)"
+            Remove-Item -Recurse -Force $tmp
+          } finally {
+            $env:PATH = $origPath
+          }
+
       - name: Publish to GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BIN="$BUILD_ROOT/out/ffmpeg-slim-win64.exe"
-          SHA="$BUILD_ROOT/out/ffmpeg-slim-win64.sha256"
-          BYTES=$(stat -c%s "$BIN")
-          MIB=$(awk "BEGIN { printf \"%.2f\", $BYTES / (1024 * 1024) }")
-          NOTES=$(cat <<EOF
+          $ErrorActionPreference = "Stop"
+          $bin = "out\ffmpeg-slim-win64.exe"
+          $sha = "out\ffmpeg-slim-win64.sha256"
+          $bytes = (Get-Item $bin).Length
+          $mib = [Math]::Round($bytes / 1MB, 2).ToString("0.00")
+          $dllList = ((Get-Content "out\ffmpeg-slim-win64.dlls.txt") | Where-Object { $_.Trim() -ne "" }) -join ", "
+
+          $notes = @"
           Ultra-slim statically-linked Windows x64 FFmpeg for maimai B50 Video Studio.
 
-          - **FFmpeg**: \`${FFMPEG_TAG}\`
-          - **nv-codec-headers**: \`${NV_HEADERS_TAG}\`
+          - **FFmpeg**: ``$($env:FFMPEG_TAG)``
+          - **nv-codec-headers**: ``$($env:NV_HEADERS_TAG)`` (NVIDIA NVENC)
+          - **AMD AMF headers**: ``$($env:AMF_TAG)`` (dynamic ``amfrt64.dll`` load)
+          - **Windows Media Foundation**: enabled (``h264_mf``)
           - **libx264**: stable (8-bit, win32thread, static)
-          - **Size**: ${MIB} MiB (${BYTES} bytes)
-          - **Encoders**: \`libx264\`, \`h264_nvenc\`, \`aac\`, \`pcm_f32le\`
-          - **Runtime DLLs**: Windows system DLLs only (zero MinGW/pthread DLLs)
-          EOF
-          )
+          - **Size**: $mib MiB ($bytes bytes)
+          - **Encoders**: ``libx264``, ``h264_nvenc``, ``h264_amf``, ``h264_mf``, ``aac``, ``pcm_f32le``
+          - **ROI Compositing Filters**: ``overlay``, ``loop``, ``format``, ``color``, ``scale``, ``aresample``
+          - **Runtime DLLs**: Windows system DLLs only ($dllList) — zero MinGW/pthread DLLs
+          "@
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$BIN" "$SHA" --clobber
-            gh release edit "$RELEASE_TAG" --notes "$NOTES"
-          else
-            gh release create "$RELEASE_TAG" "$BIN" "$SHA" \
-              --title "Slim Static FFmpeg Win64 (${RELEASE_TAG})" \
-              --notes "$NOTES"
-          fi
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view "$($env:RELEASE_TAG)" -R "$($env:GITHUB_REPOSITORY)" *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($releaseExists) {
+            gh release upload "$($env:RELEASE_TAG)" $bin $sha -R "$($env:GITHUB_REPOSITORY)" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+            gh release edit "$($env:RELEASE_TAG)" -R "$($env:GITHUB_REPOSITORY)" --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
+          } else {
+            gh release create "$($env:RELEASE_TAG)" $bin $sha -R "$($env:GITHUB_REPOSITORY)" `
+              --title "Slim Static FFmpeg Win64 ($($env:RELEASE_TAG))" `
+              --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
