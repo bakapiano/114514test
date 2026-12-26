@@ -11,6 +11,7 @@ import type { StudioAdapter } from "./adapter";
 import {
   fetchAssetWithFallback,
   getJacketFallbackUrls,
+  getOrderedMusicUrls,
   getPrimaryMusicUrl,
   isPrimaryAssetUrl,
   markPrimaryAssetFailed,
@@ -247,6 +248,534 @@ let globalActiveMusicSources = 0;
 
 export function getActiveWebAudioMusicSourceCount(): number {
   return globalActiveMusicSources;
+}
+
+export interface StreamingMusicStartOptions {
+  volume: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  clipDurationSec?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Native `<audio preload="metadata" crossorigin="anonymous">` HTTP Range streaming player
+ * routed through Web Audio `MediaElementAudioSourceNode -> GainNode` so music & hit SFX
+ * share one `AudioContext` output device, sample-accurate fades, and iOS volume control.
+ *
+ * Uses a smooth rAF PLL anchor clock locked to `audio.currentTime` for jitter-free 60fps
+ * chart rendering and tight hit-SFX sync without downloading/decoding full 3–4 MB MP3s.
+ */
+export class StreamingAudioPlayer {
+  private audio: HTMLAudioElement | null = null;
+  private mediaSource: MediaElementAudioSourceNode | null = null;
+  private gainNode: GainNode | null = null;
+  private currentMusicId: number | null = null;
+  private currentUrl = "";
+  private opSeq = 0;
+  private active = false;
+  private countedActive = false;
+  private currentVolume = 0.78;
+  private leadInTimer: number | null = null;
+  private leadInTargetOutputTime = 0;
+  private isInLeadIn = false;
+
+  // Smooth PLL clock state synced to AudioContext outputTime
+  private anchorOutputTime = 0;
+  private anchorMusicSec = 0;
+  private lastRawAudioSec = -1;
+  private lastRawMovePerfMs = 0;
+  private clockInitialized = false;
+  private activeEventCleanups: Array<() => void> = [];
+
+  private ensureAudioElement(): HTMLAudioElement {
+    if (!this.audio) {
+      const el = document.createElement("audio");
+      el.preload = "metadata";
+      el.crossOrigin = "anonymous";
+      el.setAttribute("playsinline", "true");
+      this.audio = el;
+    }
+    return this.audio;
+  }
+
+  private ensureAudioGraph(ctx: AudioContext): GainNode {
+    const el = this.ensureAudioElement();
+    if (!this.gainNode) {
+      const gain = ctx.createGain();
+      gain.gain.value = this.currentVolume;
+      gain.connect(ctx.destination);
+      this.gainNode = gain;
+    }
+    if (!this.mediaSource) {
+      try {
+        this.mediaSource = ctx.createMediaElementSource(el);
+        this.mediaSource.connect(this.gainNode);
+      } catch {
+        // Fallback: direct HTMLMediaElement volume if MediaElementSource cannot attach
+        this.mediaSource = null;
+      }
+    }
+    return this.gainNode;
+  }
+
+  private clearPendingListeners(): void {
+    for (const fn of this.activeEventCleanups) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeEventCleanups = [];
+  }
+
+  private setCountedActive(next: boolean): void {
+    if (this.countedActive === next) return;
+    this.countedActive = next;
+    if (next) {
+      globalActiveMusicSources += 1;
+    } else {
+      globalActiveMusicSources = Math.max(0, globalActiveMusicSources - 1);
+    }
+  }
+
+  get isPlaying(): boolean {
+    if (!this.active) return false;
+    if (this.isInLeadIn) return true;
+    return Boolean(this.audio && !this.audio.paused && !this.audio.ended);
+  }
+
+  get volume(): number {
+    return this.currentVolume;
+  }
+
+  setVolume(vol: number): void {
+    const clamped = Math.max(0, Math.min(1, vol));
+    this.currentVolume = clamped;
+    if (this.gainNode && this.mediaSource && sharedAudioCtx) {
+      const ctx = getSharedAudioContext();
+      this.gainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
+    } else if (this.audio) {
+      this.audio.volume = clamped;
+    }
+  }
+
+  /**
+   * Lightweight `preload="metadata"` warmup (~16–64 KB Xing/ID3 header only — NEVER full MP3).
+   * Automatically falls back from `b50-cdn` to `assets2.lxns.net` and trips 60s cooldown on error.
+   */
+  preloadMetadata(lxnsMusicId: number): void {
+    if (this.active) return;
+    const urls = getOrderedMusicUrls(lxnsMusicId);
+    if (urls.length === 0) return;
+
+    const el = this.ensureAudioElement();
+    if (this.currentMusicId === lxnsMusicId && el.readyState >= 1) {
+      return;
+    }
+
+    const mySeq = ++this.opSeq;
+    this.clearPendingListeners();
+    this.currentMusicId = lxnsMusicId;
+
+    let urlIdx = 0;
+    let primaryFailed = false;
+
+    const tryLoad = () => {
+      if (mySeq !== this.opSeq) return;
+      if (urlIdx >= urls.length) return;
+      const url = urls[urlIdx++];
+      this.currentUrl = url;
+
+      const onMeta = () => {
+        cleanup();
+        if (mySeq !== this.opSeq) return;
+        if (primaryFailed && !isPrimaryAssetUrl(url)) {
+          markPrimaryAssetFailed();
+        }
+      };
+      const onErr = () => {
+        cleanup();
+        if (mySeq !== this.opSeq) return;
+        if (isPrimaryAssetUrl(url)) {
+          primaryFailed = true;
+        }
+        tryLoad();
+      };
+      const cleanup = () => {
+        el.removeEventListener("loadedmetadata", onMeta);
+        el.removeEventListener("error", onErr);
+      };
+      this.activeEventCleanups.push(cleanup);
+      el.addEventListener("loadedmetadata", onMeta, { once: true });
+      el.addEventListener("error", onErr, { once: true });
+
+      el.preload = "metadata";
+      if (el.src !== url) {
+        el.src = url;
+        el.load();
+      }
+    };
+
+    tryLoad();
+  }
+
+  private waitForMetadataAndSeek(
+    el: HTMLAudioElement,
+    targetSec: number,
+    mySeq: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      if (mySeq !== this.opSeq || signal?.aborted) {
+        resolve(false);
+        return;
+      }
+
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(ok);
+      };
+
+      const doSeek = () => {
+        if (mySeq !== this.opSeq || signal?.aborted) {
+          finish(false);
+          return;
+        }
+        const maxDur = Number.isFinite(el.duration) && el.duration > 0.1 ? el.duration - 0.05 : targetSec;
+        const clampedTarget = Math.max(0, Math.min(maxDur, targetSec));
+        if (Math.abs(el.currentTime - clampedTarget) < 0.04 && el.readyState >= 2) {
+          finish(true);
+          return;
+        }
+        const onSeeked = () => finish(true);
+        el.addEventListener("seeked", onSeeked, { once: true });
+        this.activeEventCleanups.push(() => el.removeEventListener("seeked", onSeeked));
+        try {
+          el.currentTime = clampedTarget;
+        } catch {
+          finish(false);
+        }
+      };
+
+      const onMeta = () => doSeek();
+      const onErr = () => finish(false);
+      const onAbort = () => finish(false);
+      const timeoutId = window.setTimeout(() => finish(el.readyState >= 2), 8000);
+
+      const cleanup = () => {
+        window.clearTimeout(timeoutId);
+        el.removeEventListener("loadedmetadata", onMeta);
+        el.removeEventListener("error", onErr);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      this.activeEventCleanups.push(cleanup);
+      el.addEventListener("error", onErr, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      if (el.readyState >= 1) {
+        doSeek();
+      } else {
+        el.addEventListener("loadedmetadata", onMeta, { once: true });
+      }
+    });
+  }
+
+  async startAt(
+    lxnsMusicId: number,
+    startSec: number,
+    opts: StreamingMusicStartOptions,
+  ): Promise<boolean> {
+    this.stop(true);
+    const mySeq = ++this.opSeq;
+    const signal = opts.signal;
+    if (signal?.aborted) return false;
+
+    this.currentVolume = Math.max(0, Math.min(1, opts.volume));
+    const ctx = await ensureSharedAudioContextRunning();
+    if (mySeq !== this.opSeq || signal?.aborted) return false;
+
+    const gain = this.ensureAudioGraph(ctx);
+    const el = this.ensureAudioElement();
+    const urls = getOrderedMusicUrls(lxnsMusicId);
+    if (urls.length === 0) return false;
+
+    const seekSec = Math.max(0, startSec);
+    const leadInSec = startSec < 0 ? -startSec : 0;
+
+    // Try current loaded source first if it matches lxnsMusicId, otherwise walk ordered URLs
+    const orderedCandidates: string[] = [];
+    if (
+      this.currentMusicId === lxnsMusicId &&
+      this.currentUrl &&
+      urls.includes(this.currentUrl) &&
+      el.readyState >= 1
+    ) {
+      orderedCandidates.push(this.currentUrl);
+      for (const u of urls) {
+        if (u !== this.currentUrl) orderedCandidates.push(u);
+      }
+    } else {
+      orderedCandidates.push(...urls);
+    }
+
+    let primaryFailed = false;
+    let ready = false;
+    let activeUrl = "";
+
+    for (const url of orderedCandidates) {
+      if (mySeq !== this.opSeq || signal?.aborted) return false;
+      activeUrl = url;
+      this.currentMusicId = lxnsMusicId;
+      this.currentUrl = url;
+
+      if (el.src !== url || el.readyState === 0) {
+        el.preload = "metadata";
+        el.src = url;
+        el.load();
+      }
+
+      const ok = await this.waitForMetadataAndSeek(el, seekSec, mySeq, signal);
+      if (mySeq !== this.opSeq || signal?.aborted) return false;
+      if (ok) {
+        ready = true;
+        if (primaryFailed && !isPrimaryAssetUrl(url)) {
+          markPrimaryAssetFailed();
+        }
+        break;
+      }
+      if (isPrimaryAssetUrl(url)) {
+        primaryFailed = true;
+      }
+    }
+
+    if (!ready || mySeq !== this.opSeq || signal?.aborted) {
+      return false;
+    }
+
+    const applyFadeAndPlay = async (): Promise<boolean> => {
+      if (mySeq !== this.opSeq || signal?.aborted) return false;
+      const nowCtx = ctx.currentTime;
+      const fadeIn = Math.max(SOURCE_CLICK_FADE_S, opts.fadeInSec ?? SOURCE_CLICK_FADE_S);
+      if (this.mediaSource) {
+        gain.gain.cancelScheduledValues(nowCtx);
+        gain.gain.setValueAtTime(0, nowCtx);
+        gain.gain.linearRampToValueAtTime(this.currentVolume, nowCtx + fadeIn);
+        if (opts.clipDurationSec && opts.fadeOutSec && opts.fadeOutSec > 0.02) {
+          const remainingPlayDur = Math.max(0.1, opts.clipDurationSec - leadInSec);
+          const fadeOutStart = Math.max(nowCtx + fadeIn, nowCtx + remainingPlayDur - opts.fadeOutSec);
+          const fadeOutEnd = nowCtx + remainingPlayDur;
+          gain.gain.setValueAtTime(this.currentVolume, fadeOutStart);
+          gain.gain.linearRampToValueAtTime(0, fadeOutEnd);
+        }
+      } else {
+        el.volume = this.currentVolume;
+      }
+
+      try {
+        await el.play();
+      } catch {
+        // If primary CDN failed during play (e.g. Range 403/5xx), trip cooldown and retry fallback once
+        if (isPrimaryAssetUrl(activeUrl)) {
+          markPrimaryAssetFailed();
+          const fallbackUrls = getOrderedMusicUrls(lxnsMusicId).filter((u) => u !== activeUrl);
+          if (fallbackUrls.length > 0 && mySeq === this.opSeq && !signal?.aborted) {
+            el.src = fallbackUrls[0];
+            this.currentUrl = fallbackUrls[0];
+            el.load();
+            const ok2 = await this.waitForMetadataAndSeek(el, seekSec, mySeq, signal);
+            if (ok2 && mySeq === this.opSeq && !signal?.aborted) {
+              try {
+                await el.play();
+              } catch {
+                return false;
+              }
+            } else {
+              return false;
+            }
+          } else {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+
+      if (mySeq !== this.opSeq || signal?.aborted) {
+        el.pause();
+        return false;
+      }
+
+      const outTime = getAudioContextOutputTime(ctx);
+      this.anchorOutputTime = outTime;
+      this.anchorMusicSec = el.currentTime;
+      this.lastRawAudioSec = el.currentTime;
+      this.lastRawMovePerfMs = performance.now();
+      this.clockInitialized = true;
+      this.isInLeadIn = false;
+      return true;
+    };
+
+    this.active = true;
+    this.setCountedActive(true);
+
+    if (leadInSec > 0.01) {
+      const outTime = getAudioContextOutputTime(ctx);
+      this.isInLeadIn = true;
+      this.leadInTargetOutputTime = outTime + leadInSec;
+      this.anchorOutputTime = outTime;
+      this.anchorMusicSec = startSec;
+      this.clockInitialized = true;
+
+      this.leadInTimer = window.setTimeout(() => {
+        this.leadInTimer = null;
+        if (mySeq !== this.opSeq || !this.active) return;
+        void applyFadeAndPlay();
+      }, Math.round(leadInSec * 1000));
+      return true;
+    }
+
+    const started = await applyFadeAndPlay();
+    if (!started) {
+      this.active = false;
+      this.setCountedActive(false);
+    }
+    return started;
+  }
+
+  isAudibleAt(_outputTime: number): boolean {
+    return this.active && this.clockInitialized;
+  }
+
+  /**
+   * Returns smooth rAF-interpolated music time locked to `audio.currentTime`.
+   * Reports `jumped: true` if a >80ms buffer/seek jump occurred so SFX can re-lock cleanly.
+   */
+  sampleClock(outputTime: number): { musicSec: number; jumped: boolean } {
+    if (!this.active || !this.clockInitialized) {
+      return { musicSec: this.anchorMusicSec, jumped: false };
+    }
+    if (this.isInLeadIn) {
+      const elapsed = Math.max(0, outputTime - this.anchorOutputTime);
+      const sec = Math.min(0, this.anchorMusicSec + elapsed);
+      if (outputTime >= this.leadInTargetOutputTime) {
+        return { musicSec: 0, jumped: false };
+      }
+      return { musicSec: sec, jumped: false };
+    }
+
+    const el = this.audio;
+    if (!el) return { musicSec: this.anchorMusicSec, jumped: false };
+
+    const nowPerf = performance.now();
+    const rawSec = el.currentTime;
+    const rawChanged = Math.abs(rawSec - this.lastRawAudioSec) > 0.0005;
+    if (rawChanged) {
+      this.lastRawAudioSec = rawSec;
+      this.lastRawMovePerfMs = nowPerf;
+    }
+
+    // Hold playhead cleanly if HTMLAudio is actively stalling on network buffer
+    const isStalled = el.readyState < 3 && nowPerf - this.lastRawMovePerfMs > 150;
+    if (isStalled) {
+      this.anchorOutputTime = outputTime;
+      this.anchorMusicSec = rawSec;
+      return { musicSec: rawSec, jumped: false };
+    }
+
+    const dt = Math.max(0, outputTime - this.anchorOutputTime);
+    const predSec = this.anchorMusicSec + dt;
+    const drift = rawSec - predSec;
+
+    if (Math.abs(drift) > 0.08) {
+      // Hard re-lock on seek or stall recovery
+      this.anchorOutputTime = outputTime;
+      this.anchorMusicSec = rawSec;
+      return { musicSec: rawSec, jumped: true };
+    }
+
+    if (rawChanged) {
+      // Gentle PLL nudge keeps visual & SFX drift < 5ms without micro-jitter
+      this.anchorMusicSec += drift * 0.25;
+      const smoothed = this.anchorMusicSec + dt;
+      return { musicSec: Math.max(0, smoothed), jumped: false };
+    }
+
+    return { musicSec: Math.max(0, predSec), jumped: false };
+  }
+
+  getMusicTimeSec(outputTime: number): number {
+    return this.sampleClock(outputTime).musicSec;
+  }
+
+  stop(immediate = true): void {
+    this.opSeq += 1;
+    this.clearPendingListeners();
+    if (this.leadInTimer !== null) {
+      window.clearTimeout(this.leadInTimer);
+      this.leadInTimer = null;
+    }
+    this.isInLeadIn = false;
+    this.active = false;
+    this.clockInitialized = false;
+    this.setCountedActive(false);
+
+    const el = this.audio;
+    if (this.gainNode && this.mediaSource && sharedAudioCtx) {
+      const now = sharedAudioCtx.currentTime;
+      try {
+        this.gainNode.gain.cancelScheduledValues(now);
+        if (immediate) {
+          this.gainNode.gain.setValueAtTime(0, now);
+        } else {
+          this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+          this.gainNode.gain.linearRampToValueAtTime(0, now + SOURCE_CLICK_FADE_S);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (el) {
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  dispose(): void {
+    this.stop(true);
+    if (this.audio) {
+      try {
+        this.audio.removeAttribute("src");
+        this.audio.load();
+      } catch {
+        // ignore
+      }
+      this.audio = null;
+    }
+    if (this.mediaSource) {
+      try {
+        this.mediaSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.mediaSource = null;
+    }
+    if (this.gainNode) {
+      try {
+        this.gainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.gainNode = null;
+    }
+  }
 }
 
 const SOURCE_START_LEAD_TIME_S = 0.025;

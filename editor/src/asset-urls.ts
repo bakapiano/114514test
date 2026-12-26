@@ -40,6 +40,10 @@ export function getPrimaryMusicUrl(lxnsMusicId: number): string {
   return `${base}/music/${lxnsMusicId}.mp3`;
 }
 
+export function getOrderedMusicUrls(lxnsMusicId: number): string[] {
+  return getOrderedAssetBases().map((base) => `${base}/music/${lxnsMusicId}.mp3`);
+}
+
 export function getPrimaryJacketUrl(lxnsMusicId: number | string): string {
   const base = getOrderedAssetBases()[0];
   return `${base}/jacket/${encodeURIComponent(String(lxnsMusicId))}.png`;
