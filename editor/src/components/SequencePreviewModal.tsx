@@ -37,7 +37,7 @@ import {
 import type { SkinDrawableImage, SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
-  DualModeAudioPlayer,
+  PreviewAudioPlayer,
   acquireSharedAudioManager,
   getActiveWebAudioMusicSourceCount,
   getAudioContextOutputTime,
@@ -124,10 +124,10 @@ export function SequencePreviewModal({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
-  const musicPlayerRef = useRef<DualModeAudioPlayer | null>(null);
+  const musicPlayerRef = useRef<PreviewAudioPlayer | null>(null);
 
   if (!musicPlayerRef.current) {
-    musicPlayerRef.current = new DualModeAudioPlayer();
+    musicPlayerRef.current = new PreviewAudioPlayer();
   }
 
   const transitionIdRef = useRef(0);
@@ -663,16 +663,13 @@ export function SequencePreviewModal({
 
         if (currentItem.kind === "song" && audioStarted && player.isPlaying) {
           if (player.isAudibleAt(outputTime)) {
-            const { musicSec, jumped } = player.sampleClock(outputTime);
+            const musicSec = player.getMusicTimeSec(outputTime);
             liveMusicTimeRef.current = musicSec;
             const rawChartMs = clipWin
               ? musicSecToChartMs(musicSec, leadInMs, firstMs, clipWin.musicOffsetMs)
               : startChartMs + (musicSec - musicStartSec) * 1000;
-            if (jumped && sfxEnabled && activeAudioMgr && hitSoundsReady) {
-              activeAudioMgr.reset(rawChartMs, true);
-            }
             const rawOffset = (rawChartMs - startChartMs) / 1000;
-            offsetSec = jumped ? Math.max(0, rawOffset) : Math.max(lastOffset, rawOffset);
+            offsetSec = Math.max(lastOffset, rawOffset);
           } else {
             offsetSec = lastOffset;
           }

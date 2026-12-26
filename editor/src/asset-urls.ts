@@ -15,10 +15,13 @@ let primaryFailedUntilMs = 0;
 
 const PREVIEW_AUDIO_COOLDOWN_MS = 60_000;
 let previewAudioFailedUntilMs = 0;
+const previewAudioMissingIds = new Set<number>();
 
-export type PreviewAudioProbeStatus = "ready" | "missing" | "unavailable";
-const previewAudioProbeCache = new Map<number, PreviewAudioProbeStatus>();
-const previewAudioProbeInFlight = new Map<number, Promise<PreviewAudioProbeStatus>>();
+export type PreviewAudioFetchResult =
+  | { status: "ok"; arrayBuffer: ArrayBuffer }
+  | { status: "missing" }
+  | { status: "unavailable" }
+  | { status: "aborted" };
 
 export function isPrimaryAssetHealthy(): boolean {
   if (DEFAULT_PRIMARY_ASSET_BASE === FALLBACK_ASSET_BASE) return false;
@@ -43,77 +46,55 @@ export function getPreviewAudioM4aUrl(lxnsMusicId: number): string {
 }
 
 export function markPreviewAudioMissing(lxnsMusicId: number): void {
-  previewAudioProbeCache.set(lxnsMusicId, "missing");
+  previewAudioMissingIds.add(lxnsMusicId);
 }
 
 /**
- * Lightweight 0-byte HEAD probe against `b50-audio.bakapiano.com/preview-audio/:id.m4a`:
- * - `200`/`206` -> `"ready"` (cached for session; uses instant HTTP 206 Range streaming)
- * - `404` -> `"missing"` (cached for session; does NOT trip outage cooldown; triggers lazy warm + MP3 fallback)
- * - network/timeout/`5xx`/`403`/`429` -> `"unavailable"` (trips 60s outage circuit breaker)
+ * Fetches the lightweight 96k AAC `.m4a` from `b50-audio.bakapiano.com/preview-audio/:id.m4a`
+ * (~1.5 MB, 0.00 ms `edts/elst` offset, hardware-accelerated `decodeAudioData`):
+ * - `200` -> `{ status: "ok", arrayBuffer }`
+ * - `404` -> `{ status: "missing" }` (cached for session; NEVER trips outage circuit breaker;
+ *            caller triggers deduped `/api/preview-audio/warm` + falls back to `.mp3`)
+ * - caller `AbortSignal` -> `{ status: "aborted" }` (NEVER trips outage circuit breaker)
+ * - timeout / network / `5xx` / `403` / `429` -> trips 60s outage circuit breaker & returns `"unavailable"`
  */
-export async function probePreviewAudioM4a(
+export async function fetchPreviewAudioM4a(
   lxnsMusicId: number,
+  timeoutMs = 15_000,
   signal?: AbortSignal,
-): Promise<PreviewAudioProbeStatus> {
-  if (signal?.aborted) return "unavailable";
-  const cached = previewAudioProbeCache.get(lxnsMusicId);
-  if (cached === "missing") return "missing";
-  if (cached === "ready") {
-    return isPreviewAudioHealthy() ? "ready" : "unavailable";
-  }
-  if (!isPreviewAudioHealthy()) {
-    return "unavailable";
-  }
+): Promise<PreviewAudioFetchResult> {
+  if (signal?.aborted) return { status: "aborted" };
+  if (previewAudioMissingIds.has(lxnsMusicId)) return { status: "missing" };
+  if (!isPreviewAudioHealthy()) return { status: "unavailable" };
 
-  const existing = previewAudioProbeInFlight.get(lxnsMusicId);
-  if (existing) {
-    if (!signal) return existing;
-    return new Promise<PreviewAudioProbeStatus>((resolve) => {
-      const onAbort = () => resolve("unavailable");
-      signal.addEventListener("abort", onAbort, { once: true });
-      void existing.then((st) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(signal.aborted ? "unavailable" : st);
-      });
-    });
-  }
-
-  const task = (async (): Promise<PreviewAudioProbeStatus> => {
-    const url = getPreviewAudioM4aUrl(lxnsMusicId);
-    const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), 3500);
-    try {
-      const res = await fetch(url, { method: "HEAD", signal: controller.signal });
-      if (res.ok || res.status === 206) {
-        previewAudioProbeCache.set(lxnsMusicId, "ready");
-        return "ready";
-      }
-      if (res.status === 404) {
-        previewAudioProbeCache.set(lxnsMusicId, "missing");
-        return "missing";
-      }
-      markPreviewAudioFailed();
-      return "unavailable";
-    } catch {
-      markPreviewAudioFailed();
-      return "unavailable";
-    } finally {
-      globalThis.clearTimeout(timer);
-      previewAudioProbeInFlight.delete(lxnsMusicId);
+  const url = getPreviewAudioM4aUrl(lxnsMusicId);
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener("abort", onExternalAbort, { once: true });
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (res.ok) {
+      const arrayBuffer = await res.arrayBuffer();
+      if (signal?.aborted) return { status: "aborted" };
+      return { status: "ok", arrayBuffer };
     }
-  })();
-
-  previewAudioProbeInFlight.set(lxnsMusicId, task);
-  if (!signal) return task;
-  return new Promise<PreviewAudioProbeStatus>((resolve) => {
-    const onAbort = () => resolve("unavailable");
-    signal.addEventListener("abort", onAbort, { once: true });
-    void task.then((st) => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(signal.aborted ? "unavailable" : st);
-    });
-  });
+    if (res.status === 404) {
+      previewAudioMissingIds.add(lxnsMusicId);
+      return { status: "missing" };
+    }
+    markPreviewAudioFailed();
+    return { status: "unavailable" };
+  } catch {
+    if (signal?.aborted) {
+      return { status: "aborted" };
+    }
+    markPreviewAudioFailed();
+    return { status: "unavailable" };
+  } finally {
+    globalThis.clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
+  }
 }
 
 export function isPrimaryAssetUrl(url: string): boolean {

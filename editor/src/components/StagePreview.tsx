@@ -36,7 +36,7 @@ import {
 import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
-  DualModeAudioPlayer,
+  PreviewAudioPlayer,
   acquireSharedAudioManager,
   getActiveWebAudioMusicSourceCount,
   getAudioContextOutputTime,
@@ -65,7 +65,7 @@ declare global {
       activeMusicSources: number;
       playSessionId: number;
       commitCount: number;
-      clockSource: "m4a-streaming" | "webaudio" | "raf";
+      clockSource: "webaudio-m4a" | "webaudio-mp3" | "raf";
     };
   }
 }
@@ -115,13 +115,13 @@ export const StagePreview = memo(function StagePreview({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
-  const musicPlayerRef = useRef<DualModeAudioPlayer | null>(null);
+  const musicPlayerRef = useRef<PreviewAudioPlayer | null>(null);
   const preparedEventsRef = useRef<PreparedAudioEvent[]>([]);
   const coverImgRef = useRef<HTMLImageElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
 
   if (!musicPlayerRef.current) {
-    musicPlayerRef.current = new DualModeAudioPlayer();
+    musicPlayerRef.current = new PreviewAudioPlayer();
   }
 
   const [chart, setChart] = useState<Chart | null>(null);
@@ -147,7 +147,7 @@ export const StagePreview = memo(function StagePreview({
   const commitCountRef = useRef(0);
   const liveChartMsRef = useRef(0);
   const liveMusicTimeRef = useRef(0);
-  const clockSourceRef = useRef<"m4a-streaming" | "webaudio" | "raf">("raf");
+  const clockSourceRef = useRef<"webaudio-m4a" | "webaudio-mp3" | "raf">("raf");
 
   const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
   const musicOffsetMsRef = useRef(musicOffsetMs);
@@ -228,7 +228,7 @@ export const StagePreview = memo(function StagePreview({
     let cancelled = false;
     const prefetchAc = new AbortController();
 
-    // Dual-Mode prepare: lightweight M4A metadata preload if ready, or warm + MP3 AudioBuffer prefetch on 404
+    // Prefetch & decode M4A (or MP3 fallback on 404) into 6-song AudioBuffer LRU
     void musicPlayerRef.current?.prepare(adapter, activeEntry.lxnsMusicId, prefetchAc.signal);
 
     loadCoverImageCached(adapter, activeEntry.lxnsMusicId, activeEntry.musicId).then((img) => {
@@ -568,9 +568,9 @@ export const StagePreview = memo(function StagePreview({
         hitSoundsReady = acquired.ready;
       }
 
-      // Dual-Mode Playback: fast +faststart M4A HTTP 206 Range streaming -> seamless MP3 WebAudio fallback
+      // Unified sample-accurate WebAudio playback: 96k M4A first -> seamless MP3 fallback on 404
       let audioStarted = false;
-      let activeMode: "m4a-streaming" | "webaudio" | "raf" = "raf";
+      let activeMode: "webaudio-m4a" | "webaudio-mp3" | "raf" = "raf";
       const targetMusicSec = calcMusicSec(initialChartMs);
       liveMusicTimeRef.current = targetMusicSec;
 
@@ -610,14 +610,11 @@ export const StagePreview = memo(function StagePreview({
 
         if (audioStarted && player.isPlaying && !loopRestarting) {
           if (player.isAudibleAt(outputTime)) {
-            const { musicSec, jumped } = player.sampleClock(outputTime);
+            const musicSec = player.getMusicTimeSec(outputTime);
             liveMusicTimeRef.current = musicSec;
             const currentChartMs = calcChartMs(musicSec);
-            if (jumped && sfxEnabled && activeAudioMgr && hitSoundsReady) {
-              activeAudioMgr.reset(currentChartMs, true);
-            }
             const rawOffset = (currentChartMs - clipWindow.startChartMs) / 1000;
-            offsetSec = jumped ? Math.max(0, rawOffset) : Math.max(lastOffset, rawOffset);
+            offsetSec = Math.max(lastOffset, rawOffset);
           } else {
             offsetSec = lastOffset;
           }
