@@ -332,7 +332,7 @@ jobs:
             & $bin -y -hide_banner -loglevel error -f lavfi -i "color=c=#38bdf8:s=256x256:r=30:d=0.4" -c:v libx264 -preset veryfast -crf 20 -bf 0 -pix_fmt yuv420p -video_track_timescale 15360 -an $clipB
             if ($LASTEXITCODE -ne 0) { throw "xfade clipB encode failed ($LASTEXITCODE)" }
             $seamMp4 = Join-Path $tmp "xfade_smoke.mp4"
-            $xfc = "[0:v]trim=duration=0.200000,setpts=PTS-STARTPTS[a];[1:v]trim=duration=0.200000,setpts=PTS-STARTPTS[b];[a][b]xfade=transition=fade:duration=0.200000:offset=0[v]"
+            $xfc = "[0:v]trim=duration=0.200000,setpts=PTS-STARTPTS,fps=30[a];[1:v]trim=duration=0.200000,setpts=PTS-STARTPTS,fps=30[b];[a][b]xfade=transition=fade:duration=0.200000:offset=0[v]"
             & $bin -y -hide_banner -loglevel error `
               -ss 0.200000 -i $clipA -i $clipB `
               -filter_complex $xfc `
