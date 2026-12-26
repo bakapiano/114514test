@@ -3,8 +3,8 @@
   "id": "scorehub-card",
   "name": "maimai score hub 网站风格",
   "author": "maimai Score Hub",
-  "version": "2.3.0",
-  "description": "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring, airy pastel diagonal backdrop, and subtle brand watermark.",
+  "version": "2.4.0",
+  "description": "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring and airy pastel diagonal backdrop.",
   "layoutPreset": "scorehub",
   "baseWidth": 1920,
   "baseHeight": 1080,
@@ -30,10 +30,14 @@
   "background": {
     "mode": "gradient",
     "blurPx": 0,
-    "brightness": 1.0,
-    "saturate": 1.0,
+    "brightness": 1,
+    "saturate": 1,
     "vignetteEnabled": false,
-    "gradientStops": ["#9ad8fb", "#c6f4ec", "#fadce9"]
+    "gradientStops": [
+      "#9ad8fb",
+      "#c6f4ec",
+      "#fadce9"
+    ]
   },
   "chartStage": {
     "x": 136,
@@ -45,12 +49,21 @@
     "ringWidth": 2
   },
   "scorehub": {
-    "brandLogoImage": "assets/brand_logo.png",
     "dxStarDir": "assets/dx_stars"
   },
+  "slideAudio": {
+    "opening": "../maigen-circle/assets/audio/opening.m4a",
+    "ending": "../maigen-circle/assets/audio/ending.m4a"
+  },
   "slots": {
-    "rankBadge": { "imageDir": "assets/badges/", "visible": true },
-    "statusBadges": { "imageDir": "assets/badges/", "visible": true },
+    "rankBadge": {
+      "imageDir": "assets/badges/",
+      "visible": true
+    },
+    "statusBadges": {
+      "imageDir": "assets/badges/",
+      "visible": true
+    },
     "commentBox": {
       "x": 955,
       "y": 674,
@@ -64,7 +77,7 @@
       "visible": true
     },
     "footer": {
-      "visible": true
+      "visible": false
     },
     "progressBar": {
       "visible": true,

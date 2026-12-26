@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  createDefaultSlidesAndTimeline,
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
   type B50Data,
@@ -83,6 +84,24 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     const v = Number(args["sound-offset"]);
     if (Number.isFinite(v)) settings.soundOffsetMs = v;
   }
+  if (args.transition !== undefined) {
+    const v = Number(args.transition);
+    if (Number.isFinite(v) && v >= 0) settings.transitionDurationSec = v;
+  }
+
+  const hasExplicitSlidesOrTimeline =
+    Array.isArray(parsed.slides) ||
+    Array.isArray(parsed.timeline) ||
+    (Array.isArray(parsed.opSlides) && parsed.opSlides.length > 0) ||
+    (Array.isArray(parsed.edSlides) && parsed.edSlides.length > 0);
+
+  const defaultSlidesAndTimeline = hasExplicitSlidesOrTimeline
+    ? null
+    : createDefaultSlidesAndTimeline({
+        user: parsed.user,
+        b15: parsed.b15,
+        b35: parsed.b35,
+      });
 
   return {
     schemaVersion: parsed.schemaVersion ?? 2,
@@ -91,8 +110,16 @@ export async function loadB50Data(args: Record<string, string>): Promise<B50Data
     settings,
     theme,
     ...(skin ? { skin } : {}),
-    ...(Array.isArray(parsed.slides) ? { slides: parsed.slides } : {}),
-    ...(Array.isArray(parsed.timeline) ? { timeline: parsed.timeline } : {}),
+    ...(Array.isArray(parsed.slides)
+      ? { slides: parsed.slides }
+      : defaultSlidesAndTimeline
+        ? { slides: defaultSlidesAndTimeline.slides }
+        : {}),
+    ...(Array.isArray(parsed.timeline)
+      ? { timeline: parsed.timeline }
+      : defaultSlidesAndTimeline
+        ? { timeline: defaultSlidesAndTimeline.timeline }
+        : {}),
     opSlides: parsed.opSlides ?? [],
     edSlides: parsed.edSlides ?? [],
     b15: parsed.b15,

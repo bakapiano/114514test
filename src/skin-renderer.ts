@@ -201,6 +201,10 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
         "5": "assets/stars/5.png",
       },
     },
+    slideAudio: {
+      opening: "assets/audio/opening.m4a",
+      ending: "assets/audio/ending.m4a",
+    },
     slots: {
       ...DEFAULT_SLOTS,
       topBadges: { x: 940, y: 100, visible: true },
@@ -241,9 +245,9 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
     id: "scorehub-card",
     name: "maimai score hub 网站风格",
     author: "maimai Score Hub",
-    version: "2.3.0",
+    version: "2.4.0",
     description:
-      "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring, airy pastel diagonal backdrop, and subtle brand watermark.",
+      "Main-site dark Mantine ScoreDetailSummary + frosted charcoal comment cards paired with CAD 1:1 satin white-silver 8-button arcade ring and airy pastel diagonal backdrop.",
     layoutPreset: "scorehub",
     baseWidth: 1920,
     baseHeight: 1080,
@@ -284,8 +288,11 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
       ringWidth: 2,
     },
     scorehub: {
-      brandLogoImage: "assets/brand_logo.png",
       dxStarDir: "assets/dx_stars",
+    },
+    slideAudio: {
+      opening: "../maigen-circle/assets/audio/opening.m4a",
+      ending: "../maigen-circle/assets/audio/ending.m4a",
     },
     slots: {
       ...DEFAULT_SLOTS,
@@ -304,7 +311,7 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
         visible: true,
       },
       footer: {
-        visible: true,
+        visible: false,
       },
       progressBar: {
         visible: true,
@@ -389,6 +396,10 @@ export const BUILTIN_SKIN_MANIFESTS: Record<ThemePresetId, SkinManifest> = {
         "3": "assets/stars/3.png",
         "5": "assets/stars/5.png",
       },
+    },
+    slideAudio: {
+      opening: "assets/audio/opening.m4a",
+      ending: "assets/audio/ending.m4a",
     },
     slots: {
       ...DEFAULT_SLOTS,
@@ -536,6 +547,13 @@ export function normalizeSkinManifest(
         ? {
             ...(base.scorehub ?? {}),
             ...(raw.scorehub ?? {}),
+          }
+        : undefined,
+    slideAudio:
+      raw.slideAudio || base.slideAudio
+        ? {
+            ...(base.slideAudio ?? {}),
+            ...(raw.slideAudio ?? {}),
           }
         : undefined,
     slots: mergedSlots,
@@ -1919,29 +1937,23 @@ function renderScoreHubBackdropContent(
     ctx.restore();
   }
 
-  // 5. Subtle bottom-right watermark (`brand_logo.png` + `maimai score hub`)
+  // 5. Optional bottom-right brand watermark (only rendered when explicitly enabled & logo provided)
   const footerSlot = manifest.slots.footer ?? {};
-  if (footerSlot.visible !== false) {
+  if (footerSlot.visible === true && isDrawableReady(assets?.brandLogoImage)) {
     const logoSize = 30;
     const wmY = baseH - 46;
     const wx = baseW - 298;
     ctx.save();
-    if (isDrawableReady(assets?.brandLogoImage)) {
-      ctx.save();
-      roundRectPath(ctx, wx, wmY - logoSize / 2, logoSize, logoSize, 7);
-      ctx.clip();
-      ctx.drawImage(assets.brandLogoImage, wx, wmY - logoSize / 2, logoSize, logoSize);
-      ctx.restore();
-    }
+    ctx.save();
+    roundRectPath(ctx, wx, wmY - logoSize / 2, logoSize, logoSize, 7);
+    ctx.clip();
+    ctx.drawImage(assets.brandLogoImage, wx, wmY - logoSize / 2, logoSize, logoSize);
+    ctx.restore();
     ctx.fillStyle = "rgba(30, 41, 59, 0.72)";
     ctx.font = `600 24px ${fonts.sans}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      "maimai score hub",
-      wx + (isDrawableReady(assets?.brandLogoImage) ? logoSize + 10 : 0),
-      wmY + 1,
-    );
+    ctx.fillText("maimai score hub", wx + logoSize + 10, wmY + 1);
     ctx.restore();
   }
 }

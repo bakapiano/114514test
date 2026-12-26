@@ -28,7 +28,7 @@ const PORTABLE_APP_DIR = process.env.B50_PORTABLE_ROOT
     : null;
 const IS_PORTABLE = Boolean(PORTABLE_APP_DIR);
 const PROJECT_ROOT = PORTABLE_APP_DIR || resolve(__dirname, "..");
-const VERSION = "1.0.0";
+const VERSION = "0.2.0";
 
 const MAX_JSON_BODY_BYTES = 30 * 1024 * 1024; // 30 MB (b50.json + optional 15MB skin zip base64)
 const MAX_PROBER_BODY_BYTES = 64 * 1024; // 64 KB

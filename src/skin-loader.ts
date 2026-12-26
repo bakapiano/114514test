@@ -61,9 +61,22 @@ async function decodeImageBuffer(buf: Buffer | null, label: string): Promise<Ski
 interface SkinArchiveReader {
   readBytes(relPath: string): Promise<Buffer | null>;
   listDir(relDir: string): Promise<string[]>;
+  resolveAudioFile?(relPath: string): Promise<string | null>;
 }
 
-function createDirReader(rootDir: string): SkinArchiveReader {
+const AUDIO_EXTS = new Set([".m4a", ".mp3", ".wav", ".aac", ".ogg"]);
+
+function isPathInside(parentDir: string, candidatePath: string): boolean {
+  const parent = resolve(parentDir);
+  const child = resolve(candidatePath);
+  if (child === parent) return false;
+  const sep = parent.endsWith("\\") || parent.endsWith("/") ? "" : process.platform === "win32" ? "\\" : "/";
+  const pNorm = process.platform === "win32" ? parent.toLowerCase() : parent;
+  const cNorm = process.platform === "win32" ? child.toLowerCase() : child;
+  return cNorm.startsWith(pNorm + sep);
+}
+
+function createDirReader(rootDir: string, siblingAllowedRoot?: string): SkinArchiveReader {
   return {
     async readBytes(relPath: string): Promise<Buffer | null> {
       if (!isSafeRelativePath(relPath)) return null;
@@ -91,10 +104,25 @@ function createDirReader(rootDir: string): SkinArchiveReader {
         return [];
       }
     },
+    async resolveAudioFile(relPath: string): Promise<string | null> {
+      const normalized = relPath.replace(/\\/g, "/").trim();
+      if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) return null;
+      const allowedRoot = siblingAllowedRoot ?? rootDir;
+      const candidate = resolve(rootDir, normalized);
+      if (!isPathInside(allowedRoot, candidate)) return null;
+      if (!AUDIO_EXTS.has(extname(candidate).toLowerCase())) return null;
+      if (!existsSync(candidate)) return null;
+      try {
+        const st = await stat(candidate);
+        return st.isFile() ? candidate : null;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 
-async function createZipReader(zipBuf: Buffer): Promise<SkinArchiveReader> {
+async function createZipReader(zipBuf: Buffer, audioCacheDir?: string): Promise<SkinArchiveReader> {
   const zip = await JSZip.loadAsync(zipBuf);
 
   // Detect optional single top-level wrapper folder (e.g. "my-skin/skin.json")
@@ -133,6 +161,27 @@ async function createZipReader(zipBuf: Buffer): Promise<SkinArchiveReader> {
         out.push(`${cleaned}/${remainder}`);
       }
       return out;
+    },
+    async resolveAudioFile(relPath: string): Promise<string | null> {
+      if (!audioCacheDir || !isSafeRelativePath(relPath)) return null;
+      const ext = extname(relPath).toLowerCase();
+      if (!AUDIO_EXTS.has(ext)) return null;
+      const normalized = posix.normalize(relPath.replace(/\\/g, "/")).replace(/^\/+/, "");
+      const entry = zip.file(prefix + normalized) ?? zip.file(normalized);
+      if (!entry || entry.dir) return null;
+      try {
+        const buf = await entry.async("nodebuffer");
+        if (!buf.length) return null;
+        await mkdir(audioCacheDir, { recursive: true });
+        const hash = createHash("sha1").update(buf).digest("hex").slice(0, 16);
+        const outPath = join(audioCacheDir, `${hash}${ext}`);
+        if (!existsSync(outPath)) {
+          await writeFile(outPath, buf);
+        }
+        return outPath;
+      } catch {
+        return null;
+      }
     },
   };
 }
@@ -348,6 +397,20 @@ async function hydrateSkinFromReader(
     assets.fontFamilies = fontFamilies;
   }
 
+  // 5. Resolve optional OP/ED slide BGM audio file paths
+  if (manifest.slideAudio && reader.resolveAudioFile) {
+    const [openingPath, endingPath] = await Promise.all([
+      manifest.slideAudio.opening ? reader.resolveAudioFile(manifest.slideAudio.opening) : Promise.resolve(null),
+      manifest.slideAudio.ending ? reader.resolveAudioFile(manifest.slideAudio.ending) : Promise.resolve(null),
+    ]);
+    if (openingPath || endingPath) {
+      assets.slideAudio = {
+        ...(openingPath ? { opening: openingPath } : {}),
+        ...(endingPath ? { ending: endingPath } : {}),
+      };
+    }
+  }
+
   return { manifest, assets, sourceLabel };
 }
 
@@ -397,6 +460,9 @@ export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSk
   const fallbackPreset = opts.skin?.id || opts.theme?.preset || "maigen-prism";
   const skin = opts.skin;
 
+  const skinsRoot = join(assetRoot, "skins");
+  const audioCacheDir = join(assetRoot, ".cache", "skins", "audio");
+
   // 1. Local path (folder or .zip)
   if (skin?.localPath && skin.localPath.trim()) {
     const resolvedPath = isAbsolute(skin.localPath)
@@ -405,11 +471,15 @@ export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSk
     if (existsSync(resolvedPath)) {
       const st = await stat(resolvedPath);
       if (st.isDirectory()) {
-        return hydrateSkinFromReader(createDirReader(resolvedPath), fallbackPreset, `local-dir:${resolvedPath}`);
+        return hydrateSkinFromReader(
+          createDirReader(resolvedPath, isPathInside(skinsRoot, resolvedPath) ? skinsRoot : undefined),
+          fallbackPreset,
+          `local-dir:${resolvedPath}`,
+        );
       }
       if (st.isFile() && resolvedPath.toLowerCase().endsWith(".zip")) {
         const buf = await readFile(resolvedPath);
-        const reader = await createZipReader(buf);
+        const reader = await createZipReader(buf, audioCacheDir);
         return hydrateSkinFromReader(reader, fallbackPreset, `local-zip:${resolvedPath}`);
       }
     } else {
@@ -423,7 +493,7 @@ export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSk
     try {
       const cacheDir = join(assetRoot, ".cache", "skins");
       const zipBuf = await downloadRemoteSkinZip(url, cacheDir);
-      const reader = await createZipReader(zipBuf);
+      const reader = await createZipReader(zipBuf, audioCacheDir);
       return hydrateSkinFromReader(reader, fallbackPreset, `remote-zip:${url}`);
     } catch (err) {
       console.warn(`[SkinLoader] Failed to load remote skin ${url}: ${(err as Error).message}, falling back.`);
@@ -434,14 +504,18 @@ export async function loadSkinPack(opts: LoadSkinOptions = {}): Promise<LoadedSk
   const skinId = (skin?.id || opts.theme?.preset || "maigen-prism").trim();
   const safeId = skinId.replace(/[^a-zA-Z0-9_-]/g, "");
   if (safeId) {
-    const builtinDir = join(assetRoot, "skins", safeId);
+    const builtinDir = join(skinsRoot, safeId);
     if (existsSync(join(builtinDir, "skin.json"))) {
-      return hydrateSkinFromReader(createDirReader(builtinDir), safeId, `builtin:${safeId}`);
+      return hydrateSkinFromReader(createDirReader(builtinDir, skinsRoot), safeId, `builtin:${safeId}`);
     }
   }
-  const defaultBuiltinDir = join(assetRoot, "skins", "maigen-prism");
+  const defaultBuiltinDir = join(skinsRoot, "maigen-prism");
   if (existsSync(join(defaultBuiltinDir, "skin.json"))) {
-    return hydrateSkinFromReader(createDirReader(defaultBuiltinDir), "maigen-prism", `builtin:maigen-prism(fallback:${safeId || "default"})`);
+    return hydrateSkinFromReader(
+      createDirReader(defaultBuiltinDir, skinsRoot),
+      "maigen-prism",
+      `builtin:maigen-prism(fallback:${safeId || "default"})`,
+    );
   }
 
   // 5. Pure in-memory fallback (guarantees zero failures even if skins/ dir is absent)

@@ -25,6 +25,8 @@ export interface B50RenderSettings {
   musicVolume: number;
   sfxVolume: number;
   audioFadeSec: number;
+  /** Crossfade transition duration between clips in seconds (default 0.6; set 0 for hard cut) */
+  transitionDurationSec?: number;
   /** Audio-vs-chart offset in ms (matches Lxns useGameSettingsStore.musicOffset, default 0) */
   musicOffsetMs?: number;
   /** Hit-sound timing offset in ms (matches Lxns useGameSettingsStore.soundOffset, default 0) */
@@ -62,6 +64,8 @@ export interface SlideTextBlock {
   strokeWidth?: number;
 }
 
+export type SlideBgmMode = "auto" | "opening" | "ending" | "none";
+
 export interface SlideCardConfig {
   id?: string;
   title: string;
@@ -69,6 +73,8 @@ export interface SlideCardConfig {
   body?: string;
   accentColor?: string;
   durationSec: number;
+  /** Optional slide BGM selection ("auto" | "opening" | "ending" | "none") */
+  bgm?: SlideBgmMode;
   /** Unified multi-block text content; when set, supersedes legacy title/subtitle/body */
   blocks?: SlideTextBlock[];
 }
@@ -155,6 +161,7 @@ export const DEFAULT_SETTINGS: B50RenderSettings = {
   musicVolume: 0.78,
   sfxVolume: 0.42,
   audioFadeSec: 0.8,
+  transitionDurationSec: 0.6,
   musicOffsetMs: 0,
   soundOffsetMs: 0,
   mirrorMode: "none",
@@ -230,6 +237,158 @@ export function normalizeSlideBlocks(slide: SlideCardConfig): SlideTextBlock[] {
 }
 
 /**
+ * Resolves which slide BGM track (`"opening"`, `"ending"`, or `"none"`) should play for a slide
+ * given its explicit `bgm` setting and position in the unified timeline.
+ */
+export function resolveSlideBgmKind(
+  slide: Pick<SlideCardConfig, "id" | "bgm"> | undefined,
+  timelineIndex: number,
+  timelineLength: number,
+): "opening" | "ending" | "none" {
+  const mode = slide?.bgm;
+  if (mode === "opening" || mode === "ending" || mode === "none") {
+    return mode;
+  }
+  const id = slide?.id?.trim().toLowerCase() ?? "";
+  if (id === "slide_outro" || id.startsWith("ed_")) {
+    return "ending";
+  }
+  if (timelineLength > 1 && timelineIndex === timelineLength - 1) {
+    return "ending";
+  }
+  return "opening";
+}
+
+/**
+ * Creates the polished default OP text slide (`slide_intro`, 5s, opening BGM, zero middle dots).
+ */
+export function createDefaultOpSlide(user: Pick<B50User, "displayName" | "username" | "rating" | "b15Sum" | "b35Sum">): SlideCardConfig {
+  const displayName = user.displayName?.trim() || user.username?.trim() || "Player";
+  return {
+    id: "slide_intro",
+    title: `${displayName} 的 maimai DX B50`,
+    durationSec: 5,
+    bgm: "opening",
+    blocks: [
+      {
+        id: "slide_intro_title",
+        text: `${displayName} 的 maimai DX B50`,
+        fontSize: 68,
+        color: "#ffffff",
+        bold: true,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 8,
+      },
+      {
+        id: "slide_intro_rating",
+        text: `DX Rating ${user.rating}   B35 ${user.b35Sum} + B15 ${user.b15Sum}`,
+        fontSize: 34,
+        color: "#fde047",
+        bold: true,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 5,
+      },
+      {
+        id: "slide_intro_brand",
+        text: "maimai score hub B50 Studio",
+        fontSize: 24,
+        color: "#e2e8f0",
+        bold: false,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 4,
+      },
+    ],
+  };
+}
+
+/**
+ * Creates the polished default ED text slide (`slide_outro`, 5s, ending BGM, zero middle dots).
+ */
+export function createDefaultEdSlide(user: Pick<B50User, "displayName" | "username">): SlideCardConfig {
+  const displayName = user.displayName?.trim() || user.username?.trim() || "Player";
+  return {
+    id: "slide_outro",
+    title: "感谢观看！",
+    durationSec: 5,
+    bgm: "ending",
+    blocks: [
+      {
+        id: "slide_outro_title",
+        text: "感谢观看！",
+        fontSize: 68,
+        color: "#ffffff",
+        bold: true,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 8,
+      },
+      {
+        id: "slide_outro_sub",
+        text: `${displayName} 的舞萌 DX 旅程仍在继续`,
+        fontSize: 34,
+        color: "#fde047",
+        bold: true,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 5,
+      },
+      {
+        id: "slide_outro_brand",
+        text: "由 maimai score hub B50 Studio 生成",
+        fontSize: 24,
+        color: "#e2e8f0",
+        bold: false,
+        align: "center",
+        strokeColor: "#0f172a",
+        strokeWidth: 4,
+      },
+    ],
+  };
+}
+
+/**
+ * Builds the default `[OP slide, ...b35(desc), ...b15(desc), ED slide]` slides + timeline
+ * for fresh B50 data without explicit slides/timeline.
+ */
+export function createDefaultSlidesAndTimeline(
+  data: Pick<B50Data, "user" | "b15" | "b35">,
+): { slides: SlideCardConfig[]; timeline: TimelineItemRef[] } {
+  const opSlide = createDefaultOpSlide(data.user);
+  const edSlide = createDefaultEdSlide(data.user);
+  const b35Ordered = [...data.b35].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
+  const b15Ordered = [...data.b15].filter((e) => !e.hidden).sort((a, b) => b.rank - a.rank);
+
+  const timeline: TimelineItemRef[] = [
+    { type: "slide", slideId: opSlide.id! },
+    ...b35Ordered.map(
+      (e): TimelineItemRef => ({
+        type: "song",
+        section: "b35",
+        musicId: e.musicId,
+        chartIndex: e.chartIndex,
+      }),
+    ),
+    ...b15Ordered.map(
+      (e): TimelineItemRef => ({
+        type: "song",
+        section: "b15",
+        musicId: e.musicId,
+        chartIndex: e.chartIndex,
+      }),
+    ),
+    { type: "slide", slideId: edSlide.id! },
+  ];
+
+  return {
+    slides: [opSlide, edSlide],
+    timeline,
+  };
+}
+
+/**
  * Creates a clean 5-second text slide with 2 pre-filled centered blocks (title + subtitle).
  */
 export function createDefaultTextSlide(id?: string): SlideCardConfig {
@@ -239,6 +398,7 @@ export function createDefaultTextSlide(id?: string): SlideCardConfig {
     id: slideId,
     title: "文字卡片",
     durationSec: 5,
+    bgm: "auto",
     blocks: [
       {
         id: `${slideId}_title`,

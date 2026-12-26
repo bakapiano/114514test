@@ -376,3 +376,69 @@ export async function writeSilentPcm(outputPcmPath: string, durationSec: number)
   const buf = Buffer.alloc(totalFrames * CHANNELS * 4);
   await writeFile(outputPcmPath, buf);
 }
+
+export interface SlideBgmPcmOptions {
+  bgmPath: string;
+  durationSec: number;
+  volume: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  outputPcmPath: string;
+}
+
+/**
+ * Decodes a slide BGM audio file (`.m4a` / `.mp3` / `.wav`) via FFmpeg into 48kHz stereo f32le PCM,
+ * seamlessly loops it to `durationSec`, applies `volume` + smooth head/tail fades + soft limiter,
+ * and writes raw PCM for slide muxing. Works on every FFmpeg build including `ffmpeg-slim-v2`
+ * (zero dependency on `afade`/`volume`/`anullsrc` filters). Falls back to silence on error.
+ */
+export async function renderSlideBgmPcm(opts: SlideBgmPcmOptions): Promise<boolean> {
+  const totalFrames = Math.max(1, Math.round(opts.durationSec * SAMPLE_RATE));
+  if (!opts.bgmPath || !existsSync(opts.bgmPath) || opts.volume <= 0) {
+    await writeSilentPcm(opts.outputPcmPath, opts.durationSec);
+    return false;
+  }
+
+  try {
+    const src = await decodeToPcmF32(opts.bgmPath);
+    const srcFrames = Math.floor(src.length / CHANNELS);
+    if (srcFrames <= 0) {
+      await writeSilentPcm(opts.outputPcmPath, opts.durationSec);
+      return false;
+    }
+
+    const mix = new Float32Array(totalFrames * CHANNELS);
+    const fadeInFrames = Math.min(
+      Math.floor(totalFrames / 2),
+      Math.round((opts.fadeInSec ?? 0.35) * SAMPLE_RATE),
+    );
+    const fadeOutFrames = Math.min(
+      Math.floor(totalFrames / 2),
+      Math.round((opts.fadeOutSec ?? 0.55) * SAMPLE_RATE),
+    );
+    const gain = Math.max(0, Math.min(2, opts.volume));
+
+    for (let f = 0; f < totalFrames; f++) {
+      let env = 1;
+      if (fadeInFrames > 0 && f < fadeInFrames) {
+        env *= f / fadeInFrames;
+      }
+      if (fadeOutFrames > 0 && f >= totalFrames - fadeOutFrames) {
+        env *= (totalFrames - 1 - f) / fadeOutFrames;
+      }
+      const sFrame = f % srcFrames;
+      const sIdx = sFrame * CHANNELS;
+      const dIdx = f * CHANNELS;
+      const g = gain * env;
+      mix[dIdx] = Math.tanh(src[sIdx] * g);
+      mix[dIdx + 1] = Math.tanh(src[sIdx + 1] * g);
+    }
+
+    await writeFile(opts.outputPcmPath, Buffer.from(mix.buffer, mix.byteOffset, mix.byteLength));
+    return true;
+  } catch (err) {
+    console.warn(`[Audio] Failed to decode slide BGM ${opts.bgmPath}: ${(err as Error).message}`);
+    await writeSilentPcm(opts.outputPcmPath, opts.durationSec);
+    return false;
+  }
+}

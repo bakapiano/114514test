@@ -16,9 +16,36 @@ export interface CloudSessionRow {
   username: string | null;
   display_name: string;
   avatar_url: string | null;
+  friend_code?: string | null;
   expires_at: number;
   created_at: number;
 }
+
+export interface UserDraftMeta {
+  hasDraft: boolean;
+  draftUpdatedAt: string | null;
+  draftVersion: number;
+}
+
+export type UserDraftRecord =
+  | {
+      exists: true;
+      version: number;
+      updatedAt: string;
+      sizeBytes: number;
+      b50: Record<string, unknown>;
+    }
+  | {
+      exists: false;
+      version: 0;
+      updatedAt: null;
+      sizeBytes: 0;
+      b50: null;
+    };
+
+export type UpsertUserDraftResult =
+  | { conflict: false; version: number; updatedAt: string }
+  | { conflict: true; version: number; updatedAt: string; b50: Record<string, unknown> };
 
 export interface CloudJobRow {
   id: string;
@@ -318,6 +345,19 @@ export class CloudDb {
         attempts INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS idx_preview_audio_status_req ON preview_audio_jobs(status, requested_at);
+
+      CREATE TABLE IF NOT EXISTS user_auth_state (
+        user_id TEXT PRIMARY KEY,
+        token_valid_after INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_drafts (
+        user_id TEXT PRIMARY KEY,
+        b50_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        size_bytes INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     // Backward-compatible column migrations for existing production DBs
@@ -406,6 +446,123 @@ export class CloudDb {
       .prepare(`DELETE FROM cloud_sessions WHERE expires_at <= ?`)
       .run(now);
     return Number(res.changes ?? 0);
+  }
+
+  // ---- JWT Revocation State ----
+
+  getTokenValidAfter(userId: string): number {
+    const row = this.db
+      .prepare(`SELECT token_valid_after FROM user_auth_state WHERE user_id = ?`)
+      .get(userId) as { token_valid_after: number } | undefined;
+    return row ? Number(row.token_valid_after) : 0;
+  }
+
+  revokeUserTokensBefore(userId: string, validAfterSec: number): void {
+    const safeSec = Math.max(0, Math.floor(validAfterSec));
+    this.db
+      .prepare(
+        `INSERT INTO user_auth_state (user_id, token_valid_after)
+         VALUES (?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           token_valid_after = MAX(user_auth_state.token_valid_after, excluded.token_valid_after)`,
+      )
+      .run(userId, safeSec);
+  }
+
+  // ---- Cloud Draft Sync ----
+
+  getUserDraftMeta(userId: string): UserDraftMeta {
+    const row = this.db
+      .prepare(`SELECT version, updated_at FROM user_drafts WHERE user_id = ?`)
+      .get(userId) as { version: number; updated_at: string } | undefined;
+    if (!row) {
+      return { hasDraft: false, draftUpdatedAt: null, draftVersion: 0 };
+    }
+    return {
+      hasDraft: true,
+      draftUpdatedAt: row.updated_at,
+      draftVersion: Number(row.version),
+    };
+  }
+
+  getUserDraft(userId: string): UserDraftRecord {
+    const row = this.db
+      .prepare(`SELECT b50_json, version, size_bytes, updated_at FROM user_drafts WHERE user_id = ?`)
+      .get(userId) as
+      | { b50_json: string; version: number; size_bytes: number; updated_at: string }
+      | undefined;
+    if (!row) {
+      return { exists: false, version: 0, updatedAt: null, sizeBytes: 0, b50: null };
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(row.b50_json) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+    return {
+      exists: true,
+      version: Number(row.version),
+      updatedAt: row.updated_at,
+      sizeBytes: Number(row.size_bytes),
+      b50: parsed,
+    };
+  }
+
+  upsertUserDraft(
+    userId: string,
+    b50: Record<string, unknown>,
+    options: { expectedVersion?: number; force?: boolean; now?: number } = {},
+  ): UpsertUserDraftResult {
+    const nowIso = new Date(options.now ?? Date.now()).toISOString();
+    const b50Json = JSON.stringify(b50);
+    const sizeBytes = Buffer.byteLength(b50Json, "utf8");
+
+    return this.runTransaction(() => {
+      const existing = this.db
+        .prepare(`SELECT b50_json, version, updated_at FROM user_drafts WHERE user_id = ?`)
+        .get(userId) as { b50_json: string; version: number; updated_at: string } | undefined;
+
+      if (
+        options.expectedVersion !== undefined &&
+        !options.force &&
+        existing &&
+        Number(existing.version) > options.expectedVersion
+      ) {
+        let existingB50: Record<string, unknown> = {};
+        try {
+          existingB50 = JSON.parse(existing.b50_json) as Record<string, unknown>;
+        } catch {
+          existingB50 = {};
+        }
+        return {
+          conflict: true,
+          version: Number(existing.version),
+          updatedAt: existing.updated_at,
+          b50: existingB50,
+        };
+      }
+
+      const nextVersion = existing ? Number(existing.version) + 1 : 1;
+      this.db
+        .prepare(
+          `INSERT INTO user_drafts (user_id, b50_json, version, size_bytes, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             b50_json = excluded.b50_json,
+             version = excluded.version,
+             size_bytes = excluded.size_bytes,
+             updated_at = excluded.updated_at`,
+        )
+        .run(userId, b50Json, nextVersion, sizeBytes, nowIso);
+
+      return { conflict: false, version: nextVersion, updatedAt: nowIso };
+    });
+  }
+
+  deleteUserDraft(userId: string): boolean {
+    const res = this.db.prepare(`DELETE FROM user_drafts WHERE user_id = ?`).run(userId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   // ---- Workers ----

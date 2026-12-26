@@ -16,6 +16,7 @@ import {
 const JOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MAX_CLOUD_JOB_BODY_BYTES = 22 * 1024 * 1024; // b50.json + optional base64 custom skin zip
 const MAX_SNAPSHOT_JSON_BYTES = 512 * 1024;
+const MAX_DRAFT_BODY_BYTES = 512 * 1024 + 4096;
 const MAX_SKIN_ZIP_BYTES = 15 * 1024 * 1024;
 const MAX_WORKER_JSON_BYTES = 256 * 1024;
 const SSE_PING_INTERVAL_MS = 15_000;
@@ -258,6 +259,81 @@ export class CloudRouter {
     url: URL,
   ): Promise<boolean> {
     const isGetOrHead = method === "GET" || method === "HEAD";
+
+    // ---- Cloud Draft Sync (/api/draft) ----
+    if (pathname === "/api/draft") {
+      const session = authenticateCloudSession(req, this.deps.db);
+      if (!session) {
+        throw this.deps.createHttpError(401, "请先登录 maimai score hub 后再同步云端草稿");
+      }
+
+      if (isGetOrHead) {
+        const draft = this.deps.db.getUserDraft(session.user_sub);
+        this.deps.sendJson(req, res, 200, {
+          ok: true,
+          exists: draft.exists,
+          version: draft.version,
+          updatedAt: draft.updatedAt,
+          b50: draft.b50,
+        });
+        return true;
+      }
+
+      if (method === "PUT") {
+        const body = await this.deps.readJsonBody<{
+          b50?: unknown;
+          expectedVersion?: unknown;
+          force?: unknown;
+        }>(req, MAX_DRAFT_BODY_BYTES);
+
+        if (!body.b50 || typeof body.b50 !== "object" || Array.isArray(body.b50)) {
+          throw this.deps.createHttpError(400, "缺少有效的 b50 草稿对象");
+        }
+        const b50Obj = body.b50 as Record<string, unknown>;
+        const serializedBytes = Buffer.byteLength(JSON.stringify(b50Obj), "utf8");
+        if (serializedBytes > MAX_SNAPSHOT_JSON_BYTES) {
+          throw this.deps.createHttpError(
+            413,
+            `草稿大小超出 512 KB 上限 (${serializedBytes} bytes)`,
+          );
+        }
+
+        const expectedVersion =
+          typeof body.expectedVersion === "number" && Number.isInteger(body.expectedVersion)
+            ? body.expectedVersion
+            : undefined;
+        const force = body.force === true;
+
+        const result = this.deps.db.upsertUserDraft(session.user_sub, b50Obj, {
+          expectedVersion,
+          force,
+        });
+
+        if (result.conflict) {
+          this.deps.sendJson(req, res, 409, {
+            ok: false,
+            error: "DRAFT_CONFLICT",
+            version: result.version,
+            updatedAt: result.updatedAt,
+            b50: result.b50,
+          });
+          return true;
+        }
+
+        this.deps.sendJson(req, res, 200, {
+          ok: true,
+          version: result.version,
+          updatedAt: result.updatedAt,
+        });
+        return true;
+      }
+
+      if (method === "DELETE") {
+        this.deps.db.deleteUserDraft(session.user_sub);
+        this.deps.sendJson(req, res, 200, { ok: true });
+        return true;
+      }
+    }
 
     // ---- Public preview-audio lazy transcode trigger ----
     if (method === "POST" && pathname === "/api/preview-audio/warm") {

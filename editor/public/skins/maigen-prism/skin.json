@@ -29,13 +29,13 @@
   },
   "background": {
     "mode": "image",
-    "image": "assets/bg_prism.jpg",
+    "image": "assets/bg_prism.webp",
     "blurPx": 0,
     "brightness": 0.85,
     "saturate": 1.02,
     "vignetteEnabled": false,
-    "contentFrameImage": "assets/content_base_maimai.png",
-    "introBgImage": "assets/intro_base_maimai_prism.png",
+    "contentFrameImage": "assets/content_base_maimai.webp",
+    "introBgImage": "assets/intro_base_maimai_prism.webp",
     "introTextStyle": {
       "color": "#ffffff",
       "strokeColor": "#000000",
@@ -43,7 +43,11 @@
       "fontSize": 44,
       "align": "center"
     },
-    "gradientStops": ["#9ad6ff", "#c6f6eb", "#ffffff"]
+    "gradientStops": [
+      "#9ad6ff",
+      "#c6f6eb",
+      "#ffffff"
+    ]
   },
   "chartStage": {
     "x": 136,
@@ -64,26 +68,46 @@
     "headerStrokeColor": "#000000",
     "headerStrokeWidth": 6,
     "cardBgByDifficulty": {
-      "0": "assets/cards/0.png",
-      "1": "assets/cards/1.png",
-      "2": "assets/cards/2.png",
-      "3": "assets/cards/3.png",
-      "4": "assets/cards/4.png"
+      "0": "assets/cards/0.webp",
+      "1": "assets/cards/1.webp",
+      "2": "assets/cards/2.webp",
+      "3": "assets/cards/3.webp",
+      "4": "assets/cards/4.webp"
     },
     "achievementNumberDir": "assets/numbers/achievement",
     "levelNumberDir": "assets/numbers/level",
     "starImages": {
-      "0": "assets/stars/0.png",
-      "1": "assets/stars/1.png",
-      "3": "assets/stars/3.png",
-      "5": "assets/stars/5.png"
+      "0": "assets/stars/0.webp",
+      "1": "assets/stars/1.webp",
+      "3": "assets/stars/3.webp",
+      "5": "assets/stars/5.webp"
     }
   },
+  "slideAudio": {
+    "opening": "assets/audio/opening.m4a",
+    "ending": "assets/audio/ending.m4a"
+  },
   "slots": {
-    "topBadges": { "x": 940, "y": 100, "visible": true },
-    "jacket": { "x": 964, "y": 199, "size": 219, "radius": 8, "visible": true },
-    "rankBadge": { "imageDir": "assets/badges/", "visible": true },
-    "statusBadges": { "imageDir": "assets/badges/", "visible": true },
+    "topBadges": {
+      "x": 940,
+      "y": 100,
+      "visible": true
+    },
+    "jacket": {
+      "x": 964,
+      "y": 199,
+      "size": 219,
+      "radius": 8,
+      "visible": true
+    },
+    "rankBadge": {
+      "imageDir": "assets/badges/",
+      "visible": true
+    },
+    "statusBadges": {
+      "imageDir": "assets/badges/",
+      "visible": true
+    },
     "commentBox": {
       "x": 1037,
       "y": 608,

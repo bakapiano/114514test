@@ -82,6 +82,7 @@ export function getEntryKey(e: B50Entry): string {
 }
 
 interface SongRowProps {
+  rowIndex: number;
   itemId: string;
   entry: B50Entry;
   entryKeyStr: string;
@@ -96,10 +97,16 @@ interface SongRowProps {
   onDragLeaveRow: (itemId: string) => void;
   onDropRow: (srcId: string, dstId: string, pos: "before" | "after") => void;
   onDragEndRow: () => void;
+  onTouchHandlePointerDown: (itemId: string, e: React.PointerEvent<HTMLSpanElement>) => void;
+  onTouchHandlePointerMove: (e: React.PointerEvent<HTMLSpanElement>) => void;
+  onTouchHandlePointerUp: (e: React.PointerEvent<HTMLSpanElement>) => void;
+  onTouchHandlePointerCancel: (e: React.PointerEvent<HTMLSpanElement>) => void;
+  wasRecentlyTouchDragged: () => boolean;
 }
 
 const TimelineSongRow = React.memo(
   function TimelineSongRow({
+    rowIndex,
     itemId,
     entry,
     entryKeyStr,
@@ -114,6 +121,11 @@ const TimelineSongRow = React.memo(
     onDragLeaveRow,
     onDropRow,
     onDragEndRow,
+    onTouchHandlePointerDown,
+    onTouchHandlePointerMove,
+    onTouchHandlePointerUp,
+    onTouchHandlePointerCancel,
+    wasRecentlyTouchDragged,
   }: SongRowProps) {
     const rankBadge = getRankBadgeKey(entry.achievement);
     const fcBadge = getFcBadgeKey(entry.fc);
@@ -125,6 +137,8 @@ const TimelineSongRow = React.memo(
         draggable
         data-testid={`song-item-${entryKeyStr}`}
         data-timeline-id={itemId}
+        data-timeline-row-index={rowIndex}
+        data-timeline-active={isSelected ? "true" : undefined}
         data-song-key={entryKeyStr}
         data-section={entry.section}
         data-rank={entry.rank}
@@ -154,7 +168,10 @@ const TimelineSongRow = React.memo(
           onDropRow(srcId, itemId, pos);
         }}
         onDragEnd={onDragEndRow}
-        onClick={() => onSelect(entryKeyStr)}
+        onClick={() => {
+          if (wasRecentlyTouchDragged()) return;
+          onSelect(entryKeyStr);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             onSelect(entryKeyStr);
@@ -164,7 +181,9 @@ const TimelineSongRow = React.memo(
           isSelected
             ? "border-[var(--border-strong)] bg-accent shadow-xs"
             : "border-border/50 bg-secondary/25 hover:border-border hover:bg-secondary/70"
-        } ${entry.hidden ? "opacity-45" : ""} ${isDraggingThis ? "opacity-40 scale-[0.99]" : ""}`}
+        } ${entry.hidden ? "opacity-45" : ""} ${
+          isDraggingThis ? "opacity-55 ring-2 ring-sky-500/70 scale-[0.99]" : ""
+        }`}
       >
         {dropPos === "before" && (
           <div className="pointer-events-none absolute top-0 left-2 right-2 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
@@ -173,9 +192,15 @@ const TimelineSongRow = React.memo(
           <div className="pointer-events-none absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
         )}
         <span
-          className="shrink-0 text-muted-foreground/45 group-hover:text-muted-foreground cursor-grab active:cursor-grabbing"
+          data-testid="timeline-drag-handle"
+          onPointerDown={(e) => onTouchHandlePointerDown(itemId, e)}
+          onPointerMove={onTouchHandlePointerMove}
+          onPointerUp={onTouchHandlePointerUp}
+          onPointerCancel={onTouchHandlePointerCancel}
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 flex h-10 w-8 -ml-1.5 items-center justify-center rounded-lg text-muted-foreground/55 group-hover:text-muted-foreground active:text-foreground cursor-grab active:cursor-grabbing touch-none"
           title="拖拽调整播放顺序"
-          aria-hidden="true"
+          aria-label="拖拽调整播放顺序"
         >
           <GripVertical className="h-4 w-4" />
         </span>
@@ -231,16 +256,18 @@ const TimelineSongRow = React.memo(
               {entry.rating}
             </span>
             <img
-              src={`${BADGE_ASSET_BASE}/${rankBadge}.png`}
+              src={`${BADGE_ASSET_BASE}/${rankBadge}.webp`}
               alt={rankBadge}
+              loading="lazy"
               data-testid="badge-rank"
               draggable={false}
               className="h-6 w-auto shrink-0 object-contain"
             />
             {fcBadge && (
               <img
-                src={`${BADGE_ASSET_BASE}/${fcBadge}.png`}
+                src={`${BADGE_ASSET_BASE}/${fcBadge}.webp`}
                 alt={fcBadge}
+                loading="lazy"
                 data-testid="badge-fc"
                 draggable={false}
                 className="h-6 w-auto shrink-0 object-contain"
@@ -248,8 +275,9 @@ const TimelineSongRow = React.memo(
             )}
             {fsBadge && (
               <img
-                src={`${BADGE_ASSET_BASE}/${fsBadge}.png`}
+                src={`${BADGE_ASSET_BASE}/${fsBadge}.webp`}
                 alt={fsBadge}
+                loading="lazy"
                 data-testid="badge-fs"
                 draggable={false}
                 className="h-6 w-auto shrink-0 object-contain"
@@ -277,6 +305,7 @@ const TimelineSongRow = React.memo(
     );
   },
   (prev, next) =>
+    prev.rowIndex === next.rowIndex &&
     prev.itemId === next.itemId &&
     prev.entryKeyStr === next.entryKeyStr &&
     prev.coverUrl === next.coverUrl &&
@@ -304,6 +333,7 @@ export interface TimelineSidebarProps {
   onDeleteSlide: (slideId: string) => void;
   onToggleHidden: (entry: B50Entry) => void;
   onReorderTimeline: (srcItemId: string, dstItemId: string, pos: "before" | "after") => void;
+  scrollActiveIntoViewOnMount?: boolean;
 }
 
 export const TimelineSidebar = React.memo(function TimelineSidebar({
@@ -317,6 +347,7 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
   onDeleteSlide,
   onToggleHidden,
   onReorderTimeline,
+  scrollActiveIntoViewOnMount = false,
 }: TimelineSidebarProps) {
   const [draggingId, setDraggingId] = React.useState<string | null>(null);
   const [dragOverState, setDragOverState] = React.useState<{
@@ -325,6 +356,200 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
   } | null>(null);
   const draggingIdRef = React.useRef<string | null>(null);
   draggingIdRef.current = draggingId;
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+  const lastTouchDragEndMsRef = React.useRef(0);
+  const autoScrollRafRef = React.useRef<number>(0);
+  const touchDragRef = React.useRef<{
+    pointerId: number;
+    srcItemId: string;
+    lastClientY: number;
+    targetId: string | null;
+    targetPos: "before" | "after";
+  } | null>(null);
+
+  const stopAutoScroll = React.useCallback(() => {
+    if (autoScrollRafRef.current) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = 0;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => stopAutoScroll();
+  }, [stopAutoScroll]);
+
+  React.useEffect(() => {
+    if (!scrollActiveIntoViewOnMount) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const activeEl = listRef.current?.querySelector<HTMLElement>('[data-timeline-active="true"]');
+      if (activeEl) {
+        activeEl.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [scrollActiveIntoViewOnMount]);
+
+  const updateTouchDropTarget = React.useCallback((clientY: number) => {
+    const drag = touchDragRef.current;
+    const container = listRef.current;
+    if (!drag || !container) return;
+
+    const rows = container.querySelectorAll<HTMLElement>("[data-timeline-row-index]");
+    if (rows.length === 0) return;
+
+    let chosenId: string | null = null;
+    let chosenPos: "before" | "after" = "after";
+
+    const firstRect = rows[0].getBoundingClientRect();
+    const lastRect = rows[rows.length - 1].getBoundingClientRect();
+
+    if (clientY <= firstRect.top) {
+      chosenId = rows[0].dataset.timelineId ?? null;
+      chosenPos = "before";
+    } else if (clientY >= lastRect.bottom) {
+      chosenId = rows[rows.length - 1].dataset.timelineId ?? null;
+      chosenPos = "after";
+    } else {
+      let closestDist = Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const rect = row.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if (clientY >= rect.top && clientY <= rect.bottom) {
+          chosenId = row.dataset.timelineId ?? null;
+          chosenPos = clientY < midY ? "before" : "after";
+          break;
+        }
+        const dist = Math.abs(clientY - midY);
+        if (dist < closestDist) {
+          closestDist = dist;
+          chosenId = row.dataset.timelineId ?? null;
+          chosenPos = clientY < midY ? "before" : "after";
+        }
+      }
+    }
+
+    if (!chosenId || chosenId === drag.srcItemId) {
+      drag.targetId = null;
+      setDragOverState(null);
+      return;
+    }
+
+    drag.targetId = chosenId;
+    drag.targetPos = chosenPos;
+    setDragOverState((prev) =>
+      prev && prev.id === chosenId && prev.position === chosenPos
+        ? prev
+        : { id: chosenId, position: chosenPos },
+    );
+  }, []);
+
+  const runAutoScrollLoop = React.useCallback(() => {
+    const drag = touchDragRef.current;
+    const container = listRef.current;
+    if (!drag || !container) {
+      autoScrollRafRef.current = 0;
+      return;
+    }
+
+    const rect = container.getBoundingClientRect();
+    const edgeThreshold = 56;
+    let scrollDelta = 0;
+    if (drag.lastClientY < rect.top + edgeThreshold) {
+      const ratio = Math.min(1, (rect.top + edgeThreshold - drag.lastClientY) / edgeThreshold);
+      scrollDelta = -Math.max(4, Math.round(ratio * 14));
+    } else if (drag.lastClientY > rect.bottom - edgeThreshold) {
+      const ratio = Math.min(1, (drag.lastClientY - (rect.bottom - edgeThreshold)) / edgeThreshold);
+      scrollDelta = Math.max(4, Math.round(ratio * 14));
+    }
+
+    if (scrollDelta !== 0) {
+      const prevTop = container.scrollTop;
+      container.scrollTop += scrollDelta;
+      if (container.scrollTop !== prevTop) {
+        updateTouchDropTarget(drag.lastClientY);
+      }
+    }
+
+    autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollLoop);
+  }, [updateTouchDropTarget]);
+
+  const handleTouchHandlePointerDown = React.useCallback(
+    (itemId: string, e: React.PointerEvent<HTMLSpanElement>) => {
+      if (e.pointerType === "mouse") return;
+      e.stopPropagation();
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic events without active pointer capture
+      }
+      touchDragRef.current = {
+        pointerId: e.pointerId,
+        srcItemId: itemId,
+        lastClientY: e.clientY,
+        targetId: null,
+        targetPos: "after",
+      };
+      setDraggingId(itemId);
+      setDragOverState(null);
+      stopAutoScroll();
+      autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollLoop);
+    },
+    [stopAutoScroll, runAutoScrollLoop],
+  );
+
+  const handleTouchHandlePointerMove = React.useCallback(
+    (e: React.PointerEvent<HTMLSpanElement>) => {
+      const drag = touchDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      e.preventDefault();
+      drag.lastClientY = e.clientY;
+      updateTouchDropTarget(e.clientY);
+    },
+    [updateTouchDropTarget],
+  );
+
+  const finishTouchDrag = React.useCallback(
+    (e: React.PointerEvent<HTMLSpanElement>, commit: boolean) => {
+      const drag = touchDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      stopAutoScroll();
+      touchDragRef.current = null;
+      lastTouchDragEndMsRef.current = performance.now();
+
+      if (commit && drag.targetId && drag.targetId !== drag.srcItemId) {
+        onReorderTimeline(drag.srcItemId, drag.targetId, drag.targetPos);
+      }
+      setDraggingId(null);
+      setDragOverState(null);
+    },
+    [onReorderTimeline, stopAutoScroll],
+  );
+
+  const handleTouchHandlePointerUp = React.useCallback(
+    (e: React.PointerEvent<HTMLSpanElement>) => finishTouchDrag(e, true),
+    [finishTouchDrag],
+  );
+
+  const handleTouchHandlePointerCancel = React.useCallback(
+    (e: React.PointerEvent<HTMLSpanElement>) => finishTouchDrag(e, false),
+    [finishTouchDrag],
+  );
+
+  const wasRecentlyTouchDragged = React.useCallback(
+    () => performance.now() - lastTouchDragEndMsRef.current < 250,
+    [],
+  );
 
   const handleDragStartRow = React.useCallback((itemId: string) => {
     setDraggingId(itemId);
@@ -376,12 +601,17 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
         </button>
       </div>
 
-      <div className="flex-1 overflow-x-hidden overflow-y-auto p-2.5 space-y-1.5" data-testid="unified-timeline-list">
-        {timelineItems.map((item) => {
+      <div
+        ref={listRef}
+        className="flex-1 overflow-x-hidden overflow-y-auto p-2.5 space-y-1.5"
+        data-testid="unified-timeline-list"
+      >
+        {timelineItems.map((item, rowIndex) => {
           if (item.kind === "song") {
             return (
               <TimelineSongRow
                 key={item.itemId}
+                rowIndex={rowIndex}
                 itemId={item.itemId}
                 entry={item.entry}
                 entryKeyStr={item.entryKeyStr}
@@ -396,6 +626,11 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
                 onDragLeaveRow={handleDragLeaveRow}
                 onDropRow={handleDropRow}
                 onDragEndRow={handleDragEndRow}
+                onTouchHandlePointerDown={handleTouchHandlePointerDown}
+                onTouchHandlePointerMove={handleTouchHandlePointerMove}
+                onTouchHandlePointerUp={handleTouchHandlePointerUp}
+                onTouchHandlePointerCancel={handleTouchHandlePointerCancel}
+                wasRecentlyTouchDragged={wasRecentlyTouchDragged}
               />
             );
           }
@@ -413,6 +648,8 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
               tabIndex={0}
               data-testid={`timeline-slide-${item.slideId}`}
               data-timeline-id={item.itemId}
+              data-timeline-row-index={rowIndex}
+              data-timeline-active={isSelected ? "true" : undefined}
               data-slide-id={item.slideId}
               onDragStart={(e) => {
                 handleDragStartRow(item.itemId);
@@ -438,7 +675,10 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
                 handleDropRow(srcId, item.itemId, pos);
               }}
               onDragEnd={handleDragEndRow}
-              onClick={() => onSelectSlide(item.slideId)}
+              onClick={() => {
+                if (wasRecentlyTouchDragged()) return;
+                onSelectSlide(item.slideId);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") onSelectSlide(item.slideId);
               }}
@@ -446,7 +686,7 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
                 isSelected
                   ? "border-[var(--border-strong)] bg-accent shadow-xs"
                   : "border-border/50 bg-secondary/40 hover:border-border hover:bg-secondary"
-              } ${isDraggingThis ? "opacity-40 scale-[0.99]" : ""}`}
+              } ${isDraggingThis ? "opacity-55 ring-2 ring-sky-500/70 scale-[0.99]" : ""}`}
             >
               {dropPos === "before" && (
                 <div className="pointer-events-none absolute -top-1 left-2 right-2 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
@@ -455,9 +695,15 @@ export const TimelineSidebar = React.memo(function TimelineSidebar({
                 <div className="pointer-events-none absolute -bottom-1 left-2 right-2 h-0.5 rounded-full bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]" />
               )}
               <span
-                className="shrink-0 text-muted-foreground/45 group-hover:text-muted-foreground cursor-grab active:cursor-grabbing"
+                data-testid="timeline-drag-handle"
+                onPointerDown={(e) => handleTouchHandlePointerDown(item.itemId, e)}
+                onPointerMove={handleTouchHandlePointerMove}
+                onPointerUp={handleTouchHandlePointerUp}
+                onPointerCancel={handleTouchHandlePointerCancel}
+                onClick={(e) => e.stopPropagation()}
+                className="shrink-0 flex h-10 w-8 -ml-1.5 items-center justify-center rounded-lg text-muted-foreground/55 group-hover:text-muted-foreground active:text-foreground cursor-grab active:cursor-grabbing touch-none"
                 title="拖拽移动到时间线任意位置"
-                aria-hidden="true"
+                aria-label="拖拽移动到时间线任意位置"
               >
                 <GripVertical className="h-4 w-4" />
               </span>

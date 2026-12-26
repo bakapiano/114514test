@@ -126,7 +126,31 @@ export interface CloudMeResult {
   user: CloudAuthUser;
   expiresAt: string;
   quota: CloudUserQuota;
+  hasDraft?: boolean;
+  draftUpdatedAt?: string | null;
+  draftVersion?: number;
 }
+
+export interface CloudDraftGetResult {
+  exists: boolean;
+  version: number;
+  updatedAt: string | null;
+  b50: B50Data | null;
+}
+
+export type CloudDraftSaveResult =
+  | {
+      ok: true;
+      version: number;
+      updatedAt: string;
+    }
+  | {
+      ok: false;
+      conflict: true;
+      version: number;
+      updatedAt: string | null;
+      b50: B50Data | null;
+    };
 
 export interface CloudServiceStatus {
   ok: boolean;
@@ -214,8 +238,14 @@ export interface StudioAdapter {
 
   getCloudStatus(sessionToken?: string): Promise<CloudServiceStatus>;
   exchangeCloudSession(mshAccessToken: string): Promise<CloudSessionResult>;
-  getCloudMe(sessionToken: string): Promise<CloudMeResult>;
-  logoutCloudSession(sessionToken: string): Promise<void>;
+  getCloudMe(sessionToken?: string): Promise<CloudMeResult>;
+  logoutCloudSession(sessionToken?: string): Promise<void>;
+  getCloudDraft(sessionToken?: string): Promise<CloudDraftGetResult>;
+  saveCloudDraft(
+    b50: B50Data,
+    opts?: { sessionToken?: string; expectedVersion?: number; force?: boolean },
+  ): Promise<CloudDraftSaveResult>;
+  deleteCloudDraft(sessionToken?: string): Promise<void>;
   startCloudRender(sessionToken: string, req: StartCloudRenderRequest): Promise<CloudJobView>;
   listCloudJobs(sessionToken: string): Promise<CloudJobView[]>;
   getCloudJob(sessionToken: string, jobId: string): Promise<CloudJobView>;
@@ -509,26 +539,34 @@ function createAdapter(config: {
     async exchangeCloudSession(mshAccessToken: string): Promise<CloudSessionResult> {
       const res = await fetch(`${bffBase}/cloud-auth/session`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ accessToken: mshAccessToken }),
       });
       const json = (await res.json().catch(() => ({}))) as Partial<CloudSessionResult> & {
+        sessionToken?: string;
         error?: string;
         message?: string;
       };
-      if (!res.ok || !json.token || !json.user) {
+      const resolvedToken = json.token || json.sessionToken;
+      if (!res.ok || !resolvedToken || !json.user) {
         throw new Error(json.error || json.message || `云渲染会话登录失败 (HTTP ${res.status})`);
       }
       return {
-        token: json.token,
+        token: resolvedToken,
         expiresAt: json.expiresAt || "",
         user: json.user,
       };
     },
 
-    async getCloudMe(sessionToken: string): Promise<CloudMeResult> {
+    async getCloudMe(sessionToken?: string): Promise<CloudMeResult> {
+      const headers: Record<string, string> = {};
+      if (sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${sessionToken.trim()}`;
+      }
       const res = await fetch(`${bffBase}/cloud-auth/me`, {
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: "include",
+        headers,
         cache: "no-store",
       });
       const json = (await res.json().catch(() => ({}))) as Partial<CloudMeResult> & {
@@ -552,14 +590,116 @@ function createAdapter(config: {
           maxConcurrent: 1,
           activeCount: 0,
         },
+        hasDraft: Boolean(json.hasDraft),
+        draftUpdatedAt: json.draftUpdatedAt ?? null,
+        draftVersion: typeof json.draftVersion === "number" ? json.draftVersion : 0,
       };
     },
 
-    async logoutCloudSession(sessionToken: string): Promise<void> {
-      if (!sessionToken.trim()) return;
+    async logoutCloudSession(sessionToken?: string): Promise<void> {
+      const headers: Record<string, string> = {};
+      if (sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${sessionToken.trim()}`;
+      }
       await fetch(`${bffBase}/cloud-auth/logout`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: "include",
+        headers,
+      }).catch(() => {});
+    },
+
+    async getCloudDraft(sessionToken?: string): Promise<CloudDraftGetResult> {
+      const headers: Record<string, string> = {};
+      if (sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${sessionToken.trim()}`;
+      }
+      const res = await fetch(`${bffBase}/draft`, {
+        credentials: "include",
+        headers,
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as Partial<CloudDraftGetResult> & {
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        const err = new Error(json.error || json.message || `获取云端草稿失败 (HTTP ${res.status})`) as Error & {
+          status?: number;
+        };
+        err.status = res.status;
+        throw err;
+      }
+      return {
+        exists: Boolean(json.exists && json.b50),
+        version: typeof json.version === "number" ? json.version : 0,
+        updatedAt: json.updatedAt ?? null,
+        b50: (json.b50 as B50Data | null) ?? null,
+      };
+    },
+
+    async saveCloudDraft(
+      b50: B50Data,
+      opts?: { sessionToken?: string; expectedVersion?: number; force?: boolean },
+    ): Promise<CloudDraftSaveResult> {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (opts?.sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${opts.sessionToken.trim()}`;
+      }
+      const body: Record<string, unknown> = { b50 };
+      if (typeof opts?.expectedVersion === "number") {
+        body.expectedVersion = opts.expectedVersion;
+      }
+      if (opts?.force) {
+        body.force = true;
+      }
+      const res = await fetch(`${bffBase}/draft`, {
+        method: "PUT",
+        credentials: "include",
+        headers,
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        version?: number;
+        updatedAt?: string | null;
+        b50?: B50Data | null;
+        error?: string;
+        message?: string;
+      };
+      if (res.status === 409) {
+        return {
+          ok: false,
+          conflict: true,
+          version: typeof json.version === "number" ? json.version : 0,
+          updatedAt: json.updatedAt ?? null,
+          b50: json.b50 ?? null,
+        };
+      }
+      if (!res.ok) {
+        const err = new Error(json.error || json.message || `保存云端草稿失败 (HTTP ${res.status})`) as Error & {
+          status?: number;
+        };
+        err.status = res.status;
+        throw err;
+      }
+      return {
+        ok: true,
+        version: typeof json.version === "number" ? json.version : 1,
+        updatedAt: json.updatedAt || new Date().toISOString(),
+      };
+    },
+
+    async deleteCloudDraft(sessionToken?: string): Promise<void> {
+      const headers: Record<string, string> = {};
+      if (sessionToken?.trim()) {
+        headers.Authorization = `Bearer ${sessionToken.trim()}`;
+      }
+      await fetch(`${bffBase}/draft`, {
+        method: "DELETE",
+        credentials: "include",
+        headers,
       }).catch(() => {});
     },
 

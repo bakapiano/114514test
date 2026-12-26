@@ -13,6 +13,7 @@ import {
 import { fetchCoverBuffer, fetchMusicAudio, fetchSimaiChart } from "./assets";
 import { CHANNELS, SAMPLE_RATE, renderMixedClipAudio } from "./audio";
 import {
+  buildTransitionKeyframeArgs,
   buildVideoEncoderArgs,
   supportsFfmpegRoiOverlay,
   type ResolvedVideoEncoder,
@@ -499,6 +500,10 @@ export async function renderSingleClip(opts: {
   const ledSpriteBank = await ledBankPromise;
 
   // 8. Spawn FFmpeg receiving either ROI RGBA stream + static backdrop overlay, or full-frame RGBA
+  const transitionKeyframeArgs = buildTransitionKeyframeArgs(
+    clipDurationSec,
+    opts.settings.transitionDurationSec,
+  );
   let ffmpegArgs: string[];
   if (canUseFfmpegOverlay && tempBgRgbaPath) {
     const denom = Math.max(1, totalFrames - 1);
@@ -549,6 +554,7 @@ export async function renderSingleClip(opts: {
       "-map",
       "2:a:0",
       ...videoEncoderArgs,
+      ...transitionKeyframeArgs,
       "-c:a",
       "aac",
       "-b:a",
@@ -583,6 +589,7 @@ export async function renderSingleClip(opts: {
       "-i",
       tempPcmPath,
       ...videoEncoderArgs,
+      ...transitionKeyframeArgs,
       "-c:a",
       "aac",
       "-b:a",

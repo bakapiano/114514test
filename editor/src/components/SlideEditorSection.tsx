@@ -6,12 +6,14 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  Music,
   Plus,
   Trash2,
   Type,
 } from "lucide-react";
 import {
   normalizeSlideBlocks,
+  type SlideBgmMode,
   type SlideCardConfig,
   type SlideTextBlock,
 } from "@shared-types";
@@ -31,9 +33,17 @@ const TEXT_COLOR_SWATCHES = [
 ] as const;
 const STROKE_WIDTH_PRESETS = [0, 4, 8, 12] as const;
 
+const SLIDE_BGM_OPTIONS: ReadonlyArray<{ value: SlideBgmMode; label: string }> = [
+  { value: "auto", label: "自动" },
+  { value: "opening", label: "开场" },
+  { value: "ending", label: "结尾" },
+  { value: "none", label: "静音" },
+];
+
 export interface SlideEditorSectionProps {
   slideId: string;
   slide: SlideCardConfig;
+  autoResolvedBgm?: "opening" | "ending" | "none";
   onUpdateSlide: (slideId: string, updater: (prev: SlideCardConfig) => SlideCardConfig) => void;
   onDeleteSlide: (slideId: string) => void;
 }
@@ -41,6 +51,7 @@ export interface SlideEditorSectionProps {
 export const SlideEditorSection = React.memo(function SlideEditorSection({
   slideId,
   slide,
+  autoResolvedBgm,
   onUpdateSlide,
   onDeleteSlide,
 }: SlideEditorSectionProps) {
@@ -164,6 +175,49 @@ export const SlideEditorSection = React.memo(function SlideEditorSection({
             onUpdateSlide(slideId, (prev) => ({ ...prev, durationSec: v }))
           }
         />
+      </div>
+
+      {/* Background Music Mode Selector */}
+      <div
+        className="space-y-1.5 rounded-lg border border-border bg-secondary/60 px-3 py-2"
+        data-testid="slide-bgm-control"
+      >
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-muted-foreground">
+            <Music className="h-3 w-3 shrink-0" />
+            背景音乐
+          </span>
+          {(slide.bgm ?? "auto") === "auto" && autoResolvedBgm && (
+            <span className="text-[10.5px] text-muted-foreground">
+              当前：{autoResolvedBgm === "ending" ? "结尾" : autoResolvedBgm === "opening" ? "开场" : "静音"}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-4 gap-1 rounded-md border border-border bg-background/80 p-0.5">
+          {SLIDE_BGM_OPTIONS.map((opt) => {
+            const active = (slide.bgm ?? "auto") === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`slide-bgm-${opt.value}`}
+                onClick={() =>
+                  onUpdateSlide(slideId, (prev) => ({
+                    ...prev,
+                    bgm: opt.value,
+                  }))
+                }
+                className={`h-7 rounded-[5px] text-[11px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Text Blocks List */}

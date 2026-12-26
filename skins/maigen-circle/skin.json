@@ -79,6 +79,10 @@
       "5": "assets/stars/5.png"
     }
   },
+  "slideAudio": {
+    "opening": "assets/audio/opening.m4a",
+    "ending": "assets/audio/ending.m4a"
+  },
   "slots": {
     "topBadges": { "x": 940, "y": 100, "visible": true },
     "jacket": { "x": 964, "y": 199, "size": 219, "radius": 8, "visible": true },

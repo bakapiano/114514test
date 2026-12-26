@@ -21,6 +21,7 @@ import {
 } from "@shared-highlight";
 import {
   buildUnifiedTimeline,
+  resolveSlideBgmKind,
   type B50Data,
   type B50Entry,
   type SlideCardConfig,
@@ -36,6 +37,7 @@ import {
 } from "@skin-renderer";
 import type { SkinDrawableImage, SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
+import type { SkinViewRequirement } from "../skin-pack";
 import {
   PreviewAudioPlayer,
   acquireSharedAudioManager,
@@ -43,9 +45,11 @@ import {
   getAudioContextOutputTime,
   getCachedCoverImage,
   getSharedAudioContext,
+  loadAudioBufferFromUrl,
   loadCoverImageCached,
   loadParsedChartCached,
   resetSharedAudioManager,
+  resolveSkinSlideAudioUrl,
   type ParsedChartBundle,
 } from "../preview-cache";
 import { Button } from "./ui/button";
@@ -101,6 +105,7 @@ export interface SequencePreviewModalProps {
   skinManifest: SkinManifest;
   skinAssets: SkinLoadedAssets;
   skinVersion: number;
+  onEnsureSkinForView?: (req: SkinViewRequirement) => void;
   onClose: () => void;
 }
 
@@ -117,6 +122,7 @@ export function SequencePreviewModal({
   skinManifest,
   skinAssets,
   skinVersion,
+  onEnsureSkinForView,
   onClose,
 }: SequencePreviewModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -216,6 +222,21 @@ export function SequencePreviewModal({
   const currentItem = items[safeIndex];
   const currentDurSec = itemDurations[safeIndex] ?? 5;
 
+  // Hydrate on-demand built-in skin sprites for the current item + prefetch next item
+  useEffect(() => {
+    if (!onEnsureSkinForView || !currentItem) return;
+    const ensureItem = (it: SequenceItem | undefined) => {
+      if (!it) return;
+      if (it.kind === "song") {
+        onEnsureSkinForView({ entry: it.entry, userRating: data.user?.rating });
+      } else {
+        onEnsureSkinForView({ needsIntroBg: true, userRating: data.user?.rating });
+      }
+    };
+    ensureItem(currentItem);
+    ensureItem(items[safeIndex + 1]);
+  }, [currentItem, items, safeIndex, data.user?.rating, onEnsureSkinForView]);
+
   const haltActivePlayback = useCallback(() => {
     transitionIdRef.current += 1;
     transitionAbortRef.current?.abort();
@@ -300,15 +321,29 @@ export function SequencePreviewModal({
     };
   }, [adapter, currentItem?.kind, data.b15, data.b35]);
 
-  // Smart lookahead preloader: prefetches next song's chart + cover + Dual-Mode audio (aborted on skip!)
+  // Smart lookahead preloader: prefetches next song's chart + cover + audio, or next slide's BGM (aborted on skip!)
   useEffect(() => {
     const nextItem = items[safeIndex + 1];
-    if (!nextItem || nextItem.kind !== "song") {
+    if (!nextItem) {
       setNextPrefetchState("");
       return;
     }
     let cancelled = false;
     const ac = new AbortController();
+
+    if (nextItem.kind !== "song") {
+      const nextBgmKind = resolveSlideBgmKind(nextItem.slide ?? undefined, safeIndex + 1, items.length);
+      const nextBgmUrl = resolveSkinSlideAudioUrl(skinManifest, nextBgmKind);
+      if (nextBgmUrl) {
+        void loadAudioBufferFromUrl(nextBgmUrl, ac.signal);
+      }
+      setNextPrefetchState("");
+      return () => {
+        cancelled = true;
+        ac.abort();
+      };
+    }
+
     setNextPrefetchState(`预加载下一首：${nextItem.entry.title}`);
 
     Promise.all([
@@ -325,7 +360,7 @@ export function SequencePreviewModal({
       cancelled = true;
       ac.abort();
     };
-  }, [adapter, items, safeIndex]);
+  }, [adapter, items, safeIndex, skinManifest]);
 
   const drawBackdropAndConfigureRenderer = useCallback(
     (item: SequenceItem, cover: HTMLImageElement | null) => {
@@ -643,6 +678,25 @@ export function SequencePreviewModal({
             return;
           }
         }
+      } else {
+        const bgmKind = resolveSlideBgmKind(currentItem.slide ?? undefined, safeIndex, items.length);
+        const bgmUrl = resolveSkinSlideAudioUrl(skinManifest, bgmKind);
+        if (bgmUrl && isStillValid()) {
+          liveMusicTimeRef.current = startOffset;
+          const startRes = await player.startUrl(bgmUrl, startOffset, {
+            volume: baseMusicVol,
+            loop: true,
+            fadeInSec: startOffset < 0.35 ? 0.35 : 0.015,
+            fadeOutSec: 0.55,
+            clipDurationSec: Math.max(0.2, currentDurSec - startOffset),
+            signal: ac.signal,
+          });
+          audioStarted = startRes.started;
+          if (!isStillValid()) {
+            player.stop(true);
+            return;
+          }
+        }
       }
 
       setIsPreparing(false);
@@ -742,6 +796,9 @@ export function SequencePreviewModal({
     data.settings.musicVolume,
     data.settings.sfxVolume,
     data.settings.audioFadeSec,
+    skinManifest.id,
+    skinManifest.slideAudio?.opening,
+    skinManifest.slideAudio?.ending,
     haltActivePlayback,
   ]);
 

@@ -5,7 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { signEdgeDownloadUrl } from "./cloud-auth.js";
+import {
+  hashCloudSessionToken,
+  resolveSessionFromToken,
+  signBffJwt,
+  signEdgeDownloadUrl,
+  verifyBffJwt,
+} from "./cloud-auth.js";
 import {
   CloudDb,
   CloudDbError,
@@ -625,6 +631,134 @@ describe("CloudDb queue, quotas, leases, download limits & EdgeScript signing", 
       assert.deepEqual(c3, { lxnsMusicId: 2025, attempts: 2 });
       const c3Recovered = db.claimNextPreviewAudioJob(t0 + 9000 + 10 * 60_000 + 6 * 60_000);
       assert.deepEqual(c3Recovered, { lxnsMusicId: 2025, attempts: 3 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("signs/verifies HS256 JWT, enforces server-side logout revocation, and preserves legacy b50_cs_ compat", () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const secret = "test_bff_jwt_secret_32bytes_hex_0001";
+      const nowSec = 1_750_000_000;
+      const nowMs = nowSec * 1000;
+
+      // 1. Sign & verify HS256 JWT
+      const { token, iat, exp } = signBffJwt(
+        {
+          sub: "user-42",
+          name: "Bakapiano",
+          username: "bakapiano",
+          avatar: "https://example.com/a.png",
+          fc: "1234567890",
+        },
+        { secret, nowSec },
+      );
+      assert.equal(iat, nowSec);
+      assert.equal(exp, nowSec + 30 * 24 * 60 * 60);
+
+      const verified = verifyBffJwt(token, { secret, nowSec: nowSec + 10 });
+      assert.equal(verified?.sub, "user-42");
+      assert.equal(verified?.name, "Bakapiano");
+      assert.equal(verified?.fc, "1234567890");
+
+      // Tampered signature / wrong secret / expired -> rejected
+      assert.equal(verifyBffJwt(token, { secret: "wrong-secret", nowSec }), null);
+      assert.equal(verifyBffJwt(token + "x", { secret, nowSec }), null);
+      assert.equal(verifyBffJwt(token, { secret, nowSec: exp + 1 }), null);
+
+      // Resolves cleanly via DB auth resolver
+      const resolved1 = resolveSessionFromToken(token, db, { secret, nowMs: nowMs + 5000 });
+      assert.equal(resolved1?.user_sub, "user-42");
+      assert.equal(resolved1?.display_name, "Bakapiano");
+      assert.equal(resolved1?.friend_code, "1234567890");
+
+      // 2. Server-side logout revocation rejects old JWT immediately
+      db.revokeUserTokensBefore("user-42", nowSec + 1);
+      assert.equal(resolveSessionFromToken(token, db, { secret, nowMs: nowMs + 1000 }), null);
+
+      // Fresh login after logout with minIatSec succeeds immediately
+      const fresh = signBffJwt(
+        { sub: "user-42", name: "Bakapiano" },
+        { secret, nowSec, minIatSec: db.getTokenValidAfter("user-42") },
+      );
+      assert.equal(resolveSessionFromToken(fresh.token, db, { secret, nowMs })?.user_sub, "user-42");
+
+      // 3. Legacy opaque b50_cs_... token remains backward-compatible
+      const legacyToken = "b50_cs_legacy_compat_token_1234567890";
+      db.createSession({
+        tokenHash: hashCloudSessionToken(legacyToken),
+        userSub: "legacy-user",
+        username: "legacy",
+        displayName: "Legacy Player",
+        avatarUrl: null,
+        expiresAt: nowMs + 60_000,
+        now: nowMs,
+      });
+      const resolvedLegacy = resolveSessionFromToken(legacyToken, db, { secret, nowMs });
+      assert.equal(resolvedLegacy?.user_sub, "legacy-user");
+      assert.equal(resolvedLegacy?.display_name, "Legacy Player");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("supports Cloud Draft Sync: create, update, optimistic 409 conflict, force overwrite, and delete", () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const t0 = 1_750_000_000_000;
+
+      // Empty initial draft
+      assert.deepEqual(db.getUserDraftMeta("u-draft"), {
+        hasDraft: false,
+        draftUpdatedAt: null,
+        draftVersion: 0,
+      });
+      assert.equal(db.getUserDraft("u-draft").exists, false);
+
+      // Create v1
+      const v1 = db.upsertUserDraft("u-draft", { user: { username: "Alice" }, b35: [1] }, { now: t0 });
+      assert.equal(v1.conflict, false);
+      assert.equal(v1.version, 1);
+      assert.equal(db.getUserDraftMeta("u-draft").hasDraft, true);
+      assert.equal(db.getUserDraftMeta("u-draft").draftVersion, 1);
+
+      // Update with matching expectedVersion=1 -> v2
+      const v2 = db.upsertUserDraft(
+        "u-draft",
+        { user: { username: "Alice" }, b35: [1, 2] },
+        { expectedVersion: 1, now: t0 + 1000 },
+      );
+      assert.equal(v2.conflict, false);
+      assert.equal(v2.version, 2);
+
+      // Stale client with expectedVersion=1 -> 409 conflict returning latest server v2
+      const conflict = db.upsertUserDraft(
+        "u-draft",
+        { user: { username: "Stale" }, b35: [] },
+        { expectedVersion: 1, now: t0 + 2000 },
+      );
+      assert.equal(conflict.conflict, true);
+      assert.equal(conflict.version, 2);
+      assert.deepEqual(conflict.b50, { user: { username: "Alice" }, b35: [1, 2] });
+
+      // Force overwrite with expectedVersion=1 -> v3
+      const forced = db.upsertUserDraft(
+        "u-draft",
+        { user: { username: "Forced" }, b35: [9] },
+        { expectedVersion: 1, force: true, now: t0 + 3000 },
+      );
+      assert.equal(forced.conflict, false);
+      assert.equal(forced.version, 3);
+      const loaded = db.getUserDraft("u-draft");
+      assert.equal(loaded.exists, true);
+      assert.equal(loaded.version, 3);
+      assert.deepEqual(loaded.b50, { user: { username: "Forced" }, b35: [9] });
+
+      // Delete draft
+      assert.equal(db.deleteUserDraft("u-draft"), true);
+      assert.equal(db.getUserDraft("u-draft").exists, false);
+      assert.equal(db.getUserDraftMeta("u-draft").hasDraft, false);
     } finally {
       cleanup();
     }

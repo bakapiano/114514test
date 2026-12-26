@@ -166,6 +166,13 @@ export interface SkinSlotsConfig {
   progressBar?: SkinSlotConfig;
 }
 
+export interface SkinSlideAudioConfig {
+  /** Relative path to OP/opening slide BGM inside skin pack (or sibling built-in path like "../maigen-circle/assets/audio/opening.m4a") */
+  opening?: string;
+  /** Relative path to ED/ending slide BGM inside skin pack (or sibling built-in path like "../maigen-circle/assets/audio/ending.m4a") */
+  ending?: string;
+}
+
 export interface SkinManifest {
   schemaVersion: 1;
   id: string;
@@ -183,6 +190,8 @@ export interface SkinManifest {
   chartStage: SkinChartStageConfig;
   maigenCard?: SkinMaigenCardConfig;
   scorehub?: SkinScoreHubConfig;
+  /** Optional OP/ED text slide background music tracks */
+  slideAudio?: SkinSlideAudioConfig;
   slots: SkinSlotsConfig;
 }
 
@@ -310,6 +319,8 @@ export interface SkinLoadedAssets {
     sans?: string;
     number?: string;
   };
+  /** Resolved OP/ED slide BGM paths (absolute filesystem paths in Node, or URLs in browser) */
+  slideAudio?: SkinSlideAudioConfig;
 }
 
 export interface LoadedSkin {

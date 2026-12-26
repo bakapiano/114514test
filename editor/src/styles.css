@@ -136,3 +136,12 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Prevent iOS Safari / Chrome auto-zoom on form field focus (< 16px triggers viewport zoom) */
+@media (max-width: 1023px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

@@ -414,6 +414,7 @@ export const MobileVinylDock = React.memo(function MobileVinylDock({
       <div className="shrink-0 border-t border-border bg-background/95 backdrop-blur-sm px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
         <div
           data-testid="mobile-vinyl-dock"
+          data-tour="mobile-playlist"
           className="flex items-center gap-2 rounded-xl border border-border bg-card px-2 py-2 shadow-md"
         >
           {/* Live Peeking Horizontal Carousel Viewport */}
@@ -495,6 +496,7 @@ export const MobileVinylDock = React.memo(function MobileVinylDock({
                 onDeleteSlide={onDeleteSlide}
                 onToggleHidden={onToggleHidden}
                 onReorderTimeline={onReorderTimeline}
+                scrollActiveIntoViewOnMount
               />
             </div>
           </div>

@@ -41,11 +41,12 @@ import {
   getActiveWebAudioMusicSourceCount,
   getAudioContextOutputTime,
   getSharedAudioContext,
+  loadAudioBufferFromUrl,
   loadCoverImageCached,
   loadSimaiCached,
   resetSharedAudioManager,
+  resolveSkinSlideAudioUrl,
   updateSharedAudioManagerVolume,
-  warmHitSoundHttpCache,
 } from "../preview-cache";
 import { Button } from "./ui/button";
 
@@ -65,7 +66,9 @@ declare global {
       activeMusicSources: number;
       playSessionId: number;
       commitCount: number;
-      clockSource: "webaudio-m4a" | "webaudio-mp3" | "raf";
+      clockSource: "webaudio-m4a" | "webaudio-mp3" | "slide-bgm" | "raf";
+      slideBgmKind?: "opening" | "ending" | "none";
+      slideBgmUrl?: string | null;
     };
   }
 }
@@ -77,6 +80,7 @@ export interface StagePreviewProps {
   orderIndex: number;
   totalVisible: number;
   previewSlide: { kind: "op" | "ed"; slide: SlideCardConfig | null } | null;
+  slideBgmKind?: "opening" | "ending" | "none";
   skinManifest: SkinManifest;
   skinAssets: SkinLoadedAssets;
   skinVersion: number;
@@ -104,6 +108,7 @@ export const StagePreview = memo(function StagePreview({
   orderIndex,
   totalVisible,
   previewSlide,
+  slideBgmKind = "opening",
   skinManifest,
   skinAssets,
   skinVersion,
@@ -147,7 +152,7 @@ export const StagePreview = memo(function StagePreview({
   const commitCountRef = useRef(0);
   const liveChartMsRef = useRef(0);
   const liveMusicTimeRef = useRef(0);
-  const clockSourceRef = useRef<"webaudio-m4a" | "webaudio-mp3" | "raf">("raf");
+  const clockSourceRef = useRef<"webaudio-m4a" | "webaudio-mp3" | "slide-bgm" | "raf">("raf");
 
   const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
   const musicOffsetMsRef = useRef(musicOffsetMs);
@@ -158,9 +163,8 @@ export const StagePreview = memo(function StagePreview({
   const sfxVolRef = useRef(data.settings.sfxVolume);
   sfxVolRef.current = data.settings.sfxVolume;
 
-  // Warm HTTP cache for all 11 hit-sound .wav files + sensor.webp in background on mount
+  // Dispose audio player on unmount (hit sounds load lazily on first Play click)
   useEffect(() => {
-    warmHitSoundHttpCache();
     return () => {
       musicPlayerRef.current?.dispose();
     };
@@ -174,6 +178,24 @@ export const StagePreview = memo(function StagePreview({
   useEffect(() => {
     updateSharedAudioManagerVolume(data.settings.sfxVolume);
   }, [data.settings.sfxVolume]);
+
+  const slideDurationSec = useMemo(
+    () => Math.max(1, previewSlide?.slide?.durationSec || 5),
+    [previewSlide?.slide?.durationSec],
+  );
+
+  const activeSlideBgmUrl = useMemo(
+    () => (previewSlide ? resolveSkinSlideAudioUrl(skinManifest, slideBgmKind) : null),
+    [previewSlide, skinManifest, slideBgmKind],
+  );
+
+  // Preload active text slide's BGM in background when viewing a slide
+  useEffect(() => {
+    if (!previewSlide || !activeSlideBgmUrl) return;
+    const ac = new AbortController();
+    void loadAudioBufferFromUrl(activeSlideBgmUrl, ac.signal);
+    return () => ac.abort();
+  }, [previewSlide, activeSlideBgmUrl]);
 
   const clipDurationSec = useMemo(() => {
     if (activeEntry?.clipDurationSec && activeEntry.clipDurationSec > 1) {
@@ -210,7 +232,9 @@ export const StagePreview = memo(function StagePreview({
     };
   }, [activeEntry?.lxnsChartId, activeEntry?.chartIndex, stopPlaybackSync]);
 
-  // 1. Load simai chart, cover image, AND eagerly prefetch+decode MP3 AudioBuffer in background!
+  const previewSlideId = previewSlide ? (previewSlide.slide?.id ?? previewSlide.kind) : null;
+
+  // 1. Load simai chart, cover image, AND eagerly prefetch+decode audio in background!
   useEffect(() => {
     stopPlaybackSync();
     setIsPlaying(false);
@@ -219,7 +243,7 @@ export const StagePreview = memo(function StagePreview({
     dragStartSecRef.current = null;
     isDraggingRef.current = false;
 
-    if (!activeEntry || previewSlide) {
+    if (!activeEntry || previewSlideId) {
       setChart(null);
       setDensity(null);
       return;
@@ -267,7 +291,7 @@ export const StagePreview = memo(function StagePreview({
     activeEntry?.chartIndex,
     activeEntry?.lxnsMusicId,
     activeEntry?.musicId,
-    previewSlide,
+    previewSlideId,
     stopPlaybackSync,
   ]);
 
@@ -517,6 +541,8 @@ export const StagePreview = memo(function StagePreview({
       playSessionId: playSessionIdRef.current,
       commitCount: commitCountRef.current,
       clockSource: clockSourceRef.current,
+      slideBgmKind: previewSlide ? slideBgmKind : undefined,
+      slideBgmUrl: previewSlide ? activeSlideBgmUrl : undefined,
     };
   });
 
@@ -570,7 +596,7 @@ export const StagePreview = memo(function StagePreview({
 
       // Unified sample-accurate WebAudio playback: 96k M4A first -> seamless MP3 fallback on 404
       let audioStarted = false;
-      let activeMode: "webaudio-m4a" | "webaudio-mp3" | "raf" = "raf";
+      let activeMode: "webaudio-m4a" | "webaudio-mp3" | "slide-bgm" | "raf" = "raf";
       const targetMusicSec = calcMusicSec(initialChartMs);
       liveMusicTimeRef.current = targetMusicSec;
 
@@ -706,6 +732,121 @@ export const StagePreview = memo(function StagePreview({
     previewSlide,
   ]);
 
+  // 4b. Dedicated Text Slide BGM Playback Loop (reacts immediately to skin & slide.bgm changes!)
+  useEffect(() => {
+    if (!isPlaying || !previewSlide) return;
+
+    const sessionId = ++playSessionIdRef.current;
+    playAbortRef.current?.abort();
+    const ac = new AbortController();
+    playAbortRef.current = ac;
+
+    const player = musicPlayerRef.current!;
+    let rafId = 0;
+    let disposed = false;
+    const isCurrent = () => !disposed && !ac.signal.aborted && playSessionIdRef.current === sessionId;
+
+    const startSlidePlayback = async () => {
+      const dur = Math.max(1, slideDurationSec);
+      const startOffset = Math.max(0, Math.min(dur - 0.05, playOffsetSec));
+      let audioStarted = false;
+
+      if (activeSlideBgmUrl && isCurrent()) {
+        setIsBuffering(true);
+        const startRes = await player.startUrl(activeSlideBgmUrl, startOffset, {
+          volume: musicVolRef.current,
+          loop: true,
+          fadeInSec: 0.35,
+          fadeOutSec: 0.55,
+          clipDurationSec: Math.max(0.2, dur - startOffset),
+          signal: ac.signal,
+        });
+        if (!isCurrent()) {
+          player.stop(true);
+          return;
+        }
+        audioStarted = startRes.started;
+      }
+
+      setIsBuffering(false);
+      clockSourceRef.current = audioStarted ? "slide-bgm" : "raf";
+
+      const audioCtx = getSharedAudioContext();
+      let lastOffset = startOffset;
+      let fallbackWallStart = performance.now() - startOffset * 1000;
+      let loopRestarting = false;
+
+      const tick = (now: number) => {
+        if (!isCurrent()) return;
+        const outputTime = getAudioContextOutputTime(audioCtx);
+        let offsetSec: number;
+
+        if (audioStarted && player.isPlaying && !loopRestarting) {
+          if (player.isAudibleAt(outputTime)) {
+            const musicSec = player.getMusicTimeSec(outputTime);
+            liveMusicTimeRef.current = musicSec;
+            offsetSec = Math.max(lastOffset, musicSec);
+          } else {
+            offsetSec = lastOffset;
+          }
+        } else if (loopRestarting) {
+          offsetSec = 0;
+        } else {
+          offsetSec = Math.max(lastOffset, (now - fallbackWallStart) / 1000);
+          liveMusicTimeRef.current = offsetSec;
+        }
+
+        if (offsetSec >= dur && !loopRestarting) {
+          offsetSec = 0;
+          lastOffset = 0;
+          fallbackWallStart = now;
+          liveMusicTimeRef.current = 0;
+          if (activeSlideBgmUrl) {
+            loopRestarting = true;
+            void player
+              .startUrl(activeSlideBgmUrl, 0, {
+                volume: musicVolRef.current,
+                loop: true,
+                fadeInSec: 0.35,
+                fadeOutSec: 0.55,
+                clipDurationSec: dur,
+                signal: ac.signal,
+              })
+              .then((res) => {
+                if (!isCurrent()) return;
+                audioStarted = res.started;
+                clockSourceRef.current = res.started ? "slide-bgm" : "raf";
+                loopRestarting = false;
+              });
+          }
+        } else if (!loopRestarting) {
+          lastOffset = Math.max(0, offsetSec);
+        }
+
+        const clampedOffset = Math.max(0, offsetSec);
+        setPlayOffsetSec(clampedOffset);
+        rafId = requestAnimationFrame(tick);
+      };
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    void startSlidePlayback();
+
+    return () => {
+      disposed = true;
+      ac.abort();
+      cancelAnimationFrame(rafId);
+      setIsBuffering(false);
+      player.stop(true);
+    };
+  }, [
+    isPlaying,
+    previewSlide?.slide?.id,
+    slideDurationSec,
+    activeSlideBgmUrl,
+  ]);
+
   // Pointer-event scrubbing on waveform (ZERO React data churn / ZERO audio restart during drag)
   const computeSecFromClientX = useCallback(
     (clientX: number): number | null => {
@@ -811,7 +952,10 @@ export const StagePreview = memo(function StagePreview({
 
   if (compact) {
     return (
-      <div className="flex flex-col gap-2 bg-card p-3 border-b border-border shrink-0">
+      <div
+        data-tour="stage-preview"
+        className="flex flex-col gap-2 bg-card p-3 border-b border-border shrink-0"
+      >
         <div className="relative flex w-full max-h-[42dvh] items-center justify-center rounded-md overflow-hidden bg-black border border-border">
           <canvas
             ref={mainCanvasRef}
@@ -820,6 +964,47 @@ export const StagePreview = memo(function StagePreview({
             className="block max-h-[42dvh] max-w-full aspect-video"
           />
         </div>
+
+        {previewSlide && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="default"
+                size="sm"
+                className="min-w-[74px] justify-center"
+                onClick={() => setIsPlaying((p) => !p)}
+                data-testid="stage-play-btn"
+              >
+                {isBuffering ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isPlaying ? (
+                  <Pause className="h-3.5 w-3.5" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {isPlaying ? "暂停" : "播放"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  stopPlaybackSync();
+                  setPlayOffsetSec(0);
+                  if (isPlaying) {
+                    setIsPlaying(false);
+                    window.setTimeout(() => setIsPlaying(true), 0);
+                  }
+                }}
+                title="回到开头"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums">
+              {formatTimecode(playOffsetSec)} / {formatTimecode(slideDurationSec)}
+            </span>
+          </div>
+        )}
 
         {activeEntry && !previewSlide && (
           <div className="flex flex-col gap-2">
@@ -868,6 +1053,7 @@ export const StagePreview = memo(function StagePreview({
             <div
               ref={waveformRef}
               data-testid="stage-waveform"
+              data-tour="clip-track"
               className="relative w-full h-11 rounded-md bg-background border border-border overflow-hidden cursor-ew-resize select-none touch-none"
               onPointerDown={handleWaveformPointerDown}
               onPointerMove={handleWaveformPointerMove}
@@ -916,6 +1102,7 @@ export const StagePreview = memo(function StagePreview({
       <section
         className="flex flex-1 flex-col min-h-0 overflow-hidden"
         data-testid="nle-monitor-pane"
+        data-tour="stage-preview"
       >
         <div className="flex flex-1 min-h-0 items-center justify-center overflow-hidden bg-zinc-100/80 dark:bg-[#0d0e11] p-3 lg:p-4">
           <canvas
@@ -926,8 +1113,8 @@ export const StagePreview = memo(function StagePreview({
           />
         </div>
 
-        {/* Docked Monitor Transport Footer (songs only) */}
-        {isSongStage && (
+        {/* Docked Monitor Transport Footer (songs + text slides) */}
+        {(isSongStage || Boolean(previewSlide)) && (
           <div
             className="flex h-11 shrink-0 items-center justify-between gap-3 border-t border-border bg-card px-4"
             data-testid="nle-transport-bar"
@@ -978,7 +1165,9 @@ export const StagePreview = memo(function StagePreview({
                 {formatTimecode(dragStartSec !== null ? 0 : playOffsetSec)}
               </span>
               <span className="text-muted-foreground/60">/</span>
-              <span className="text-muted-foreground">{formatTimecode(clipDurationSec)}</span>
+              <span className="text-muted-foreground">
+                {formatTimecode(previewSlide ? slideDurationSec : clipDurationSec)}
+              </span>
             </div>
           </div>
         )}
@@ -989,6 +1178,7 @@ export const StagePreview = memo(function StagePreview({
         <section
           className="flex h-[156px] shrink-0 flex-col border-t border-border bg-background"
           data-testid="nle-track-pane"
+          data-tour="clip-track"
         >
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-card/60 px-4">
             <div className="flex items-center gap-2 min-w-0">

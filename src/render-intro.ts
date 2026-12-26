@@ -4,13 +4,18 @@ import { mkdir, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createCanvas, loadImage, type Image } from "@napi-rs/canvas";
 import { fetchCoverBuffer } from "./assets";
-import { CHANNELS, SAMPLE_RATE, writeSilentPcm } from "./audio";
-import { buildVideoEncoderArgs, type VideoEncoderId } from "./ffmpeg-encoder";
+import { CHANNELS, renderSlideBgmPcm, SAMPLE_RATE, writeSilentPcm } from "./audio";
+import { buildTransitionKeyframeArgs, buildVideoEncoderArgs, type VideoEncoderId } from "./ffmpeg-encoder";
 import { ensureFontsLoaded } from "./fonts";
 import { buildSlideFrameCanvas } from "./layout";
 import { loadSkinPack } from "./skin-loader";
 import type { LoadedSkin } from "./skin-types";
-import { buildUnifiedTimeline, type B50Data, type SlideCardConfig } from "./types";
+import {
+  buildUnifiedTimeline,
+  resolveSlideBgmKind,
+  type B50Data,
+  type SlideCardConfig,
+} from "./types";
 
 async function renderSingleSlideMp4(opts: {
   data: B50Data;
@@ -23,6 +28,7 @@ async function renderSingleSlideMp4(opts: {
   encoder?: VideoEncoderId | string;
   hwaccel?: string;
   loadedSkin?: LoadedSkin;
+  bgmPath?: string | null;
 }): Promise<void> {
   const { width, height, fps } = opts.data.settings;
   await mkdir(dirname(opts.outputPath), { recursive: true });
@@ -37,12 +43,27 @@ async function renderSingleSlideMp4(opts: {
     opts.loadedSkin,
   );
   const tempPcmPath = join(dirname(opts.outputPath), `.tmp_slide_${process.pid}_${Date.now()}.pcm`);
-  await writeSilentPcm(tempPcmPath, opts.durationSec);
+  if (opts.bgmPath) {
+    await renderSlideBgmPcm({
+      bgmPath: opts.bgmPath,
+      durationSec: opts.durationSec,
+      volume: opts.data.settings.musicVolume ?? 0.78,
+      fadeInSec: 0.35,
+      fadeOutSec: 0.55,
+      outputPcmPath: tempPcmPath,
+    });
+  } else {
+    await writeSilentPcm(tempPcmPath, opts.durationSec);
+  }
 
   const { args: videoEncoderArgs } = buildVideoEncoderArgs({
     encoder: opts.encoder ?? opts.hwaccel,
     preset: opts.preset ?? "veryfast",
   });
+  const transitionKeyframeArgs = buildTransitionKeyframeArgs(
+    opts.durationSec,
+    opts.data.settings.transitionDurationSec,
+  );
 
   const ffmpegArgs = [
     "-y",
@@ -68,6 +89,7 @@ async function renderSingleSlideMp4(opts: {
     "-i",
     tempPcmPath,
     ...videoEncoderArgs,
+    ...transitionKeyframeArgs,
     "-c:a",
     "aac",
     "-b:a",
@@ -172,21 +194,26 @@ export async function renderIntroAndOutroClips(opts: {
 
   const outputs: string[] = [];
   const renderedFiles = new Set<string>();
-  for (const item of slideItems) {
+  for (let timelineIndex = 0; timelineIndex < timeline.length; timelineIndex++) {
+    const item = timeline[timelineIndex];
+    if (item.kind !== "slide") continue;
     if (renderedFiles.has(item.slideFileName)) continue;
     renderedFiles.add(item.slideFileName);
     const out = join(opts.outDir, item.slideFileName);
+    const bgmKind = resolveSlideBgmKind(item.slide, timelineIndex, timeline.length);
+    const bgmPath = bgmKind === "none" ? null : loadedSkin.assets.slideAudio?.[bgmKind] ?? null;
     await renderSingleSlideMp4({
       data: opts.data,
       covers,
       outputPath: out,
       durationSec: Math.max(1, item.slide.durationSec || 5),
       slide: item.slide,
-      kind: "op",
+      kind: bgmKind === "ending" ? "ed" : "op",
       preset: opts.preset,
       encoder: opts.encoder,
       hwaccel: opts.hwaccel,
       loadedSkin,
+      bgmPath,
     });
     outputs.push(out);
   }

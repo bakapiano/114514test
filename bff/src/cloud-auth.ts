@@ -2,14 +2,30 @@ import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CloudDb, CloudSessionRow } from "./cloud-db.js";
 
-export const CLOUD_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const CLOUD_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const CLOUD_JWT_TTL_SEC = 30 * 24 * 60 * 60; // 30 days (2592000s)
+export const SESSION_COOKIE_NAME = "b50_session";
 const DEFAULT_MSH_USERINFO_URL = "https://maiscorehub.bakapiano.com/api/v1/oauth/userinfo";
+
+let ephemeralFallbackJwtSecret: string | null = null;
+let warnedFallbackSecret = false;
 
 export interface CloudUserInfo {
   sub: string;
   username: string | null;
   displayName: string;
   avatarUrl: string | null;
+  friendCode: string | null;
+}
+
+export interface BffJwtPayload {
+  sub: string;
+  name: string;
+  username?: string | null;
+  avatar?: string | null;
+  fc?: string | null;
+  iat: number;
+  exp: number;
 }
 
 export interface CloudAuthDeps {
@@ -25,10 +41,158 @@ export interface CloudAuthDeps {
   fetchWithTimeout: (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;
   createHttpError: (status: number, message: string) => Error;
   mshUserInfoUrl?: string;
+  jwtSecret?: string;
+  publicBaseUrl?: string;
+}
+
+export function getBffJwtSecret(override?: string): string {
+  const fromOverride = override?.trim();
+  if (fromOverride) return fromOverride;
+  const fromEnv = process.env.BFF_JWT_SECRET?.trim();
+  if (fromEnv) return fromEnv;
+  if (!ephemeralFallbackJwtSecret) {
+    ephemeralFallbackJwtSecret = crypto.randomBytes(32).toString("hex");
+    if (!warnedFallbackSecret) {
+      warnedFallbackSecret = true;
+      console.warn(
+        "[cloud-auth] BFF_JWT_SECRET is not set; using ephemeral dev/test fallback secret",
+      );
+    }
+  }
+  return ephemeralFallbackJwtSecret;
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8");
+  return buf.toString("base64url");
+}
+
+function base64UrlDecodeToString(input: string): string {
+  return Buffer.from(input, "base64url").toString("utf8");
+}
+
+export function signBffJwt(
+  claims: {
+    sub: string;
+    name: string;
+    username?: string | null;
+    avatar?: string | null;
+    fc?: string | null;
+  },
+  options: {
+    secret?: string;
+    nowSec?: number;
+    ttlSec?: number;
+    minIatSec?: number;
+  } = {},
+): { token: string; iat: number; exp: number } {
+  const secret = getBffJwtSecret(options.secret);
+  const baseNowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
+  const iat = Math.max(baseNowSec, options.minIatSec ?? 0);
+  const ttlSec = Math.max(60, options.ttlSec ?? CLOUD_JWT_TTL_SEC);
+  const exp = iat + ttlSec;
+
+  const headerPart = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payloadObj: BffJwtPayload = {
+    sub: claims.sub,
+    name: claims.name,
+    ...(claims.username ? { username: claims.username } : {}),
+    ...(claims.avatar ? { avatar: claims.avatar } : {}),
+    ...(claims.fc ? { fc: claims.fc } : {}),
+    iat,
+    exp,
+  };
+  const payloadPart = base64UrlEncode(JSON.stringify(payloadObj));
+  const signingInput = `${headerPart}.${payloadPart}`;
+  const sigPart = crypto
+    .createHmac("sha256", secret)
+    .update(signingInput, "utf8")
+    .digest("base64url");
+
+  return { token: `${signingInput}.${sigPart}`, iat, exp };
+}
+
+export function verifyBffJwt(
+  token: string,
+  options: { secret?: string; nowSec?: number } = {},
+): BffJwtPayload | null {
+  if (!token || token.length > 4096) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerPart, payloadPart, sigPart] = parts;
+  if (!headerPart || !payloadPart || !sigPart) return null;
+
+  let header: Record<string, unknown>;
+  try {
+    header = JSON.parse(base64UrlDecodeToString(headerPart)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (header.alg !== "HS256") return null;
+
+  const secret = getBffJwtSecret(options.secret);
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(`${headerPart}.${payloadPart}`, "utf8")
+    .digest();
+  let providedSig: Buffer;
+  try {
+    providedSig = Buffer.from(sigPart, "base64url");
+  } catch {
+    return null;
+  }
+  if (providedSig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(providedSig, expectedSig)) return null;
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(base64UrlDecodeToString(payloadPart)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
+  const name = typeof payload.name === "string" ? payload.name.trim() : "";
+  const iat = typeof payload.iat === "number" ? payload.iat : NaN;
+  const exp = typeof payload.exp === "number" ? payload.exp : NaN;
+  const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
+
+  if (!sub || !Number.isFinite(iat) || !Number.isFinite(exp) || exp <= nowSec) {
+    return null;
+  }
+
+  return {
+    sub,
+    name: name || `Player-${sub.slice(-6)}`,
+    username: typeof payload.username === "string" ? payload.username : null,
+    avatar: typeof payload.avatar === "string" ? payload.avatar : null,
+    fc: typeof payload.fc === "string" ? payload.fc : null,
+    iat,
+    exp,
+  };
 }
 
 export function hashCloudSessionToken(token: string): string {
   return crypto.createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
 }
 
 export function extractCloudSessionToken(
@@ -43,6 +207,10 @@ export function extractCloudSessionToken(
       return m[1].trim();
     }
   }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
   if (allowQueryToken && url) {
     const q = url.searchParams.get("token")?.trim();
     if (q) return q;
@@ -50,17 +218,52 @@ export function extractCloudSessionToken(
   return null;
 }
 
+export function resolveSessionFromToken(
+  token: string,
+  db: CloudDb,
+  options: { secret?: string; nowMs?: number } = {},
+): CloudSessionRow | null {
+  if (!token || token.length > 4096) return null;
+  const nowMs = options.nowMs ?? Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+
+  // Backward-compatible legacy opaque session tokens (`b50_cs_...`)
+  if (token.startsWith("b50_cs_")) {
+    if (token.length > 160) return null;
+    return db.getSessionByTokenHash(hashCloudSessionToken(token), nowMs);
+  }
+
+  // Independent B50 Studio HS256 JWT
+  const payload = verifyBffJwt(token, { secret: options.secret, nowSec });
+  if (!payload) return null;
+
+  const validAfter = db.getTokenValidAfter(payload.sub);
+  if (payload.iat < validAfter) {
+    return null;
+  }
+
+  return {
+    token_hash: "",
+    user_sub: payload.sub,
+    username: payload.username ?? null,
+    display_name: payload.name,
+    avatar_url: payload.avatar ?? null,
+    friend_code: payload.fc ?? null,
+    expires_at: payload.exp * 1000,
+    created_at: payload.iat * 1000,
+  };
+}
+
 export function authenticateCloudSession(
   req: IncomingMessage,
   db: CloudDb,
   url?: URL,
   allowQueryToken = false,
+  secret?: string,
 ): CloudSessionRow | null {
   const token = extractCloudSessionToken(req, url, allowQueryToken);
-  if (!token || !token.startsWith("b50_cs_") || token.length > 160) {
-    return null;
-  }
-  return db.getSessionByTokenHash(hashCloudSessionToken(token));
+  if (!token) return null;
+  return resolveSessionFromToken(token, db, { secret });
 }
 
 export function sessionRowToUser(row: CloudSessionRow): CloudUserInfo {
@@ -69,7 +272,33 @@ export function sessionRowToUser(row: CloudSessionRow): CloudUserInfo {
     username: row.username,
     displayName: row.display_name,
     avatarUrl: row.avatar_url,
+    friendCode: row.friend_code ?? null,
   };
+}
+
+function isRequestHttps(req: IncomingMessage, publicBaseUrl?: string): boolean {
+  const xfp = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  if (xfp === "https") return true;
+  if (xfp === "http") return false;
+  const host = String(req.headers.host || "").toLowerCase();
+  if (host.startsWith("127.0.0.1") || host.startsWith("localhost")) return false;
+  return Boolean(publicBaseUrl && publicBaseUrl.startsWith("https://"));
+}
+
+function buildSessionCookieHeader(
+  value: string,
+  maxAgeSec: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${value}`,
+    "Path=/",
+    "HttpOnly",
+    ...(secure ? ["Secure"] : []),
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSec}`,
+  ];
+  return parts.join("; ");
 }
 
 /**
@@ -136,6 +365,8 @@ export async function handleCloudAuthRequest(
   pathname: string,
   deps: CloudAuthDeps,
 ): Promise<boolean> {
+  const secureCookie = isRequestHttps(req, deps.publicBaseUrl);
+
   if (method === "POST" && pathname === "/api/cloud-auth/session") {
     const body = await deps.readJsonBody<{ accessToken?: unknown; access_token?: unknown }>(
       req,
@@ -200,48 +431,90 @@ export async function handleCloudAuthRequest(
       `Player-${sub.slice(-6)}`;
     const avatarUrl =
       typeof info.avatarUrl === "string" && info.avatarUrl.trim() ? info.avatarUrl.trim() : null;
+    const friendCode =
+      typeof info.friendCode === "string" && info.friendCode.trim()
+        ? info.friendCode.trim()
+        : null;
 
-    const sessionToken = `b50_cs_${crypto.randomBytes(24).toString("base64url")}`;
-    const now = Date.now();
-    const expiresAtMs = now + CLOUD_SESSION_TTL_MS;
+    const minIatSec = deps.db.getTokenValidAfter(sub);
+    const { token, exp } = signBffJwt(
+      {
+        sub,
+        name: displayName,
+        username,
+        avatar: avatarUrl,
+        fc: friendCode,
+      },
+      {
+        secret: deps.jwtSecret,
+        minIatSec,
+        ttlSec: CLOUD_JWT_TTL_SEC,
+      },
+    );
 
-    const row = deps.db.createSession({
-      tokenHash: hashCloudSessionToken(sessionToken),
-      userSub: sub,
-      username,
-      displayName,
-      avatarUrl,
-      expiresAt: expiresAtMs,
-      now,
-    });
+    const quota = deps.db.getUserQuota(sub);
+    const draftMeta = deps.db.getUserDraftMeta(sub);
+
+    res.setHeader(
+      "Set-Cookie",
+      buildSessionCookieHeader(token, CLOUD_JWT_TTL_SEC, secureCookie),
+    );
 
     deps.sendJson(req, res, 200, {
-      token: sessionToken,
-      expiresAt: new Date(row.expires_at).toISOString(),
-      user: sessionRowToUser(row),
+      ok: true,
+      token,
+      sessionToken: token,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      user: {
+        sub,
+        username,
+        displayName,
+        avatarUrl,
+        friendCode,
+      },
+      quota,
+      hasDraft: draftMeta.hasDraft,
+      draftUpdatedAt: draftMeta.draftUpdatedAt,
+      draftVersion: draftMeta.draftVersion,
     });
     return true;
   }
 
   if ((method === "GET" || method === "HEAD") && pathname === "/api/cloud-auth/me") {
-    const session = authenticateCloudSession(req, deps.db);
+    const session = authenticateCloudSession(req, deps.db, undefined, false, deps.jwtSecret);
     if (!session) {
-      throw deps.createHttpError(401, "未登录云端渲染会话或会话已过期");
+      throw deps.createHttpError(401, "未登录云端会话或会话已过期");
     }
     const quota = deps.db.getUserQuota(session.user_sub);
+    const draftMeta = deps.db.getUserDraftMeta(session.user_sub);
     deps.sendJson(req, res, 200, {
       user: sessionRowToUser(session),
       expiresAt: new Date(session.expires_at).toISOString(),
       quota,
+      hasDraft: draftMeta.hasDraft,
+      draftUpdatedAt: draftMeta.draftUpdatedAt,
+      draftVersion: draftMeta.draftVersion,
     });
     return true;
   }
 
   if (method === "POST" && pathname === "/api/cloud-auth/logout") {
-    const token = extractCloudSessionToken(req);
-    if (token) {
-      deps.db.deleteSession(hashCloudSessionToken(token));
+    const rawToken = extractCloudSessionToken(req);
+    if (rawToken) {
+      if (rawToken.startsWith("b50_cs_")) {
+        const legacy = deps.db.getSessionByTokenHash(hashCloudSessionToken(rawToken));
+        deps.db.deleteSession(hashCloudSessionToken(rawToken));
+        if (legacy) {
+          deps.db.revokeUserTokensBefore(legacy.user_sub, Math.floor(Date.now() / 1000) + 1);
+        }
+      } else {
+        const verified = verifyBffJwt(rawToken, { secret: deps.jwtSecret });
+        if (verified) {
+          deps.db.revokeUserTokensBefore(verified.sub, Math.floor(Date.now() / 1000) + 1);
+        }
+      }
     }
+    res.setHeader("Set-Cookie", buildSessionCookieHeader("", 0, secureCookie));
     deps.sendJson(req, res, 200, { ok: true });
     return true;
   }

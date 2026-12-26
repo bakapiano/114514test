@@ -12,8 +12,50 @@ export type VideoEncoderId =
 
 export type ResolvedVideoEncoder = Exclude<VideoEncoderId, "auto">;
 
+export const VIDEO_TRACK_TIMESCALE = 15360;
+
 let cachedAutoEncoder: ResolvedVideoEncoder | null = null;
 let cachedSupportsRoiOverlay: boolean | null = null;
+let cachedSupportsXfade: boolean | null = null;
+
+/**
+ * Probes once per process whether the active `ffmpeg` binary includes the `xfade` video filter
+ * (and `acrossfade`). Returns `false` cleanly on slim desktop builds compiled without `xfade`.
+ */
+export function supportsFfmpegXfade(): boolean {
+  if (process.env.B50_DISABLE_FFMPEG_XFADE === "1") return false;
+  if (cachedSupportsXfade !== null) return cachedSupportsXfade;
+  try {
+    const out = execFileSync("ffmpeg", ["-hide_banner", "-filters"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    });
+    cachedSupportsXfade = /\bxfade\b/.test(out);
+  } catch {
+    cachedSupportsXfade = false;
+  }
+  return cachedSupportsXfade;
+}
+
+/**
+ * Builds exact IDR keyframe placement and unified MP4 timescale flags so clips can be spliced
+ * losslessly with `-c:v copy` at `[0, D-T]`, `[T, D-T]`, and `[T, D]` boundaries during merge.
+ */
+export function buildTransitionKeyframeArgs(
+  durationSec: number,
+  transitionDurationSec?: number,
+): string[] {
+  const args: string[] = ["-video_track_timescale", String(VIDEO_TRACK_TIMESCALE)];
+  const t = typeof transitionDurationSec === "number" && Number.isFinite(transitionDurationSec)
+    ? Math.max(0, transitionDurationSec)
+    : 0.6;
+  if (t > 0 && durationSec > t * 2 + 0.1) {
+    const tailCut = Math.max(t + 0.05, durationSec - t);
+    args.unshift("-force_key_frames", `0,${t.toFixed(6)},${tailCut.toFixed(6)}`);
+  }
+  return args;
+}
 
 /**
  * Probes once per process whether the active `ffmpeg` binary includes the core filters
@@ -105,6 +147,10 @@ function buildArgsForResolvedEncoder(
         "20",
         "-b:v",
         "0",
+        "-bf",
+        "0",
+        "-forced-idr",
+        "1",
         "-pix_fmt",
         "yuv420p",
       ];
@@ -122,6 +168,10 @@ function buildArgsForResolvedEncoder(
         "20",
         "-qp_p",
         "22",
+        "-bf",
+        "0",
+        "-forced_idr",
+        "1",
         "-pix_fmt",
         "yuv420p",
       ];
@@ -133,6 +183,8 @@ function buildArgsForResolvedEncoder(
         "veryfast",
         "-global_quality",
         "22",
+        "-bf",
+        "0",
         "-pix_fmt",
         "nv12",
       ];
@@ -160,13 +212,15 @@ function buildArgsForResolvedEncoder(
         "65",
         "-realtime",
         "0",
+        "-bf",
+        "0",
         "-pix_fmt",
         "yuv420p",
         "-allow_sw",
         "1",
       ];
     case "h264_vaapi":
-      return ["-c:v", "h264_vaapi", "-qp", "20"];
+      return ["-c:v", "h264_vaapi", "-qp", "20", "-bf", "0"];
     case "libx264":
     default:
       return [
@@ -176,6 +230,8 @@ function buildArgsForResolvedEncoder(
         preset,
         "-crf",
         "20",
+        "-bf",
+        "0",
         "-pix_fmt",
         "yuv420p",
         ...(opts?.ffmpegThreads ? ["-threads", String(opts.ffmpegThreads)] : []),

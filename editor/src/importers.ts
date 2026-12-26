@@ -1,7 +1,8 @@
 import {
   DEFAULT_SETTINGS,
   DEFAULT_THEME,
-  createDefaultTextSlide,
+  createDefaultEdSlide,
+  createDefaultOpSlide,
   normalizeSlideBlocks,
   type B50Data,
   type B50Entry,
@@ -205,21 +206,13 @@ function hydrateUnifiedSlidesAndTimeline(data: B50Data): B50Data {
     opRefs.push({ type: "slide", slideId: id });
   });
 
-  // Fresh/legacy data with zero slides starts with 1 clean editable opening text slide
+  // Fresh/legacy data with zero slides starts with clean default OP + ED slides
   if (slides.length === 0 && (data.edSlides ?? []).length === 0 && !Array.isArray(data.slides)) {
-    const starter = createDefaultTextSlide("slide_intro");
-    if (starter.blocks && starter.blocks.length >= 2) {
-      starter.blocks[0] = {
-        ...starter.blocks[0],
-        text: `${data.user.displayName} 的 maimai DX B50`,
-      };
-      starter.blocks[1] = {
-        ...starter.blocks[1],
-        text: `DX Rating ${data.user.rating}`,
-      };
-    }
-    slides.push(starter);
-    opRefs.push({ type: "slide", slideId: starter.id! });
+    const opSlide = createDefaultOpSlide(data.user);
+    const edSlide = createDefaultEdSlide(data.user);
+    slides.push(opSlide, edSlide);
+    opRefs.push({ type: "slide", slideId: opSlide.id! });
+    edRefs.push({ type: "slide", slideId: edSlide.id! });
   }
 
   const b35Refs: TimelineItemRef[] = [...data.b35]
@@ -337,7 +330,7 @@ export const MSH_OAUTH_REDIRECT_KEY = "msh_b50_msh_oauth_redirect_uri";
 export const MSH_OAUTH_INTENT_KEY = "msh_b50_msh_oauth_intent";
 export const MSH_CLOUD_SESSION_KEY = "msh_b50_cloud_session";
 
-export type MshOAuthIntent = "import" | "cloud";
+export type MshOAuthIntent = "login" | "sync" | "import" | "cloud";
 
 export interface MshOAuthB50Entry {
   musicId: string | number;
@@ -400,7 +393,9 @@ export async function computePkceChallengeS256(verifier: string): Promise<string
 }
 
 export function getMshOAuthRedirectUri(): string {
-  return `${window.location.origin}${window.location.pathname}`;
+  const { origin, pathname } = window.location;
+  const normalizedPath = pathname.endsWith("/") ? pathname : `${pathname}/`;
+  return `${origin}${normalizedPath}`;
 }
 
 export function clearMshOAuthSession(): void {
@@ -516,7 +511,10 @@ export async function exchangeMshOAuthCode(
   const verifier = sessionStorage.getItem(MSH_OAUTH_VERIFIER_KEY);
   const redirectUri = sessionStorage.getItem(MSH_OAUTH_REDIRECT_KEY) || getMshOAuthRedirectUri();
   const rawIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY);
-  const intent: MshOAuthIntent = rawIntent === "cloud" ? "cloud" : "import";
+  const intent: MshOAuthIntent =
+    rawIntent === "cloud" || rawIntent === "login" || rawIntent === "sync" || rawIntent === "import"
+      ? rawIntent
+      : "import";
   clearMshOAuthSession();
 
   if (!expectedState || !state || expectedState !== state) {
@@ -577,6 +575,174 @@ export async function completeMshOAuthImport(
   const { accessToken } = await exchangeMshOAuthCode(code, state);
   const { data, label } = await fetchMshOAuthB50(accessToken);
   return { data, label, accessToken };
+}
+
+export interface SmartMergeStats {
+  matchedSongs: number;
+  customizedPreserved: number;
+  addedSongs: number;
+  removedSongs: number;
+}
+
+function hasEntryCustomizations(entry: B50Entry): boolean {
+  return Boolean(
+    (entry.comment && entry.comment.trim().length > 0) ||
+      entry.clipStartSec !== undefined ||
+      entry.clipDurationSec !== undefined ||
+      entry.hiSpeed !== undefined ||
+      entry.hidden,
+  );
+}
+
+/**
+ * Smartly merges a freshly fetched B50 from maimai score hub into the user's existing project:
+ * - Updates scores, ratings, ranks, FC/FS, DX scores, and user profile metadata.
+ * - Matches existing songs by `${section}:${musicId}:${chartIndex}` first, then cross-section
+ *   `${musicId}:${chartIndex}` (handles B15 -> B35 migrations on version updates), preserving
+ *   `comment`, `clipStartSec`, `clipDurationSec`, `hiSpeed`, and `hidden`.
+ * - Keeps `skin`, `theme`, `settings`, and `slides`, and updates custom `timeline` cleanly
+ *   for newly added / removed / migrated songs while preserving text slide positions.
+ */
+export function smartMergeB50(
+  existing: B50Data,
+  fresh: B50Data,
+): { merged: B50Data; stats: SmartMergeStats } {
+  const exactMap = new Map<string, B50Entry>();
+  const looseMap = new Map<string, B50Entry>();
+  const existingEntries = [...(existing.b35 ?? []), ...(existing.b15 ?? [])];
+
+  for (const entry of existingEntries) {
+    exactMap.set(`${entry.section}:${entry.musicId}:${entry.chartIndex}`, entry);
+    const looseKey = `${entry.musicId}:${entry.chartIndex}`;
+    if (!looseMap.has(looseKey)) {
+      looseMap.set(looseKey, entry);
+    }
+  }
+
+  let matchedSongs = 0;
+  let customizedPreserved = 0;
+  let addedSongs = 0;
+  const migratedKeyMap = new Map<string, { section: "b35" | "b15"; musicId: string; chartIndex: number }>();
+
+  const mergeList = (rows: B50Entry[], section: "b35" | "b15"): B50Entry[] =>
+    rows.map((freshEntry) => {
+      const exactKey = `${section}:${freshEntry.musicId}:${freshEntry.chartIndex}`;
+      const looseKey = `${freshEntry.musicId}:${freshEntry.chartIndex}`;
+      const prev = exactMap.get(exactKey) ?? looseMap.get(looseKey);
+      if (!prev) {
+        addedSongs += 1;
+        return { ...freshEntry, section };
+      }
+      matchedSongs += 1;
+      if (hasEntryCustomizations(prev)) {
+        customizedPreserved += 1;
+      }
+      const oldExactKey = `${prev.section}:${prev.musicId}:${prev.chartIndex}`;
+      if (oldExactKey !== exactKey) {
+        migratedKeyMap.set(oldExactKey, {
+          section,
+          musicId: freshEntry.musicId,
+          chartIndex: freshEntry.chartIndex,
+        });
+      }
+      return {
+        ...freshEntry,
+        section,
+        comment: prev.comment,
+        clipStartSec: prev.clipStartSec,
+        clipDurationSec: prev.clipDurationSec,
+        hiSpeed: prev.hiSpeed,
+        hidden: prev.hidden,
+      };
+    });
+
+  const mergedB35 = mergeList(fresh.b35 ?? [], "b35");
+  const mergedB15 = mergeList(fresh.b15 ?? [], "b15");
+  const removedSongs = Math.max(0, existingEntries.length - matchedSongs);
+
+  // Update custom timeline if user has one
+  let mergedTimeline = existing.timeline;
+  if (Array.isArray(existing.timeline) && existing.timeline.length > 0) {
+    const freshKeySet = new Set<string>();
+    for (const e of [...mergedB35, ...mergedB15]) {
+      freshKeySet.add(`${e.section}:${e.musicId}:${e.chartIndex}`);
+    }
+
+    const seenKeys = new Set<string>();
+    const kept: typeof existing.timeline = [];
+    for (const ref of existing.timeline) {
+      if (ref.type === "slide") {
+        kept.push(ref);
+        continue;
+      }
+      const oldKey = `${ref.section}:${ref.musicId}:${ref.chartIndex}`;
+      const migrated = migratedKeyMap.get(oldKey);
+      const nextRef = migrated
+        ? { type: "song" as const, ...migrated }
+        : ref;
+      const nextKey = `${nextRef.section}:${nextRef.musicId}:${nextRef.chartIndex}`;
+      if (freshKeySet.has(nextKey) && !seenKeys.has(nextKey)) {
+        seenKeys.add(nextKey);
+        kept.push(nextRef);
+      }
+    }
+
+    // Append any newly added B50 songs cleanly before trailing slides (if any)
+    const canonicalFreshOrder = [
+      ...[...mergedB35].sort((a, b) => b.rank - a.rank),
+      ...[...mergedB15].sort((a, b) => b.rank - a.rank),
+    ];
+    const missingRefs: typeof existing.timeline = [];
+    for (const e of canonicalFreshOrder) {
+      const k = `${e.section}:${e.musicId}:${e.chartIndex}`;
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        missingRefs.push({
+          type: "song",
+          section: e.section,
+          musicId: e.musicId,
+          chartIndex: e.chartIndex,
+        });
+      }
+    }
+
+    if (missingRefs.length > 0) {
+      let lastSongIdx = -1;
+      for (let i = kept.length - 1; i >= 0; i--) {
+        if (kept[i].type === "song") {
+          lastSongIdx = i;
+          break;
+        }
+      }
+      if (lastSongIdx >= 0) {
+        kept.splice(lastSongIdx + 1, 0, ...missingRefs);
+      } else {
+        kept.push(...missingRefs);
+      }
+    }
+    mergedTimeline = kept;
+  }
+
+  const merged = normalizeB50Json({
+    ...fresh,
+    settings: existing.settings ? { ...fresh.settings, ...existing.settings } : fresh.settings,
+    theme: existing.theme ? { ...fresh.theme, ...existing.theme } : fresh.theme,
+    skin: existing.skin ?? fresh.skin,
+    slides: existing.slides ?? fresh.slides,
+    timeline: mergedTimeline,
+    b35: mergedB35,
+    b15: mergedB15,
+  });
+
+  return {
+    merged,
+    stats: {
+      matchedSongs,
+      customizedPreserved,
+      addedSongs,
+      removedSongs,
+    },
+  };
 }
 
 export async function importFromUrl(url: string): Promise<B50Data> {

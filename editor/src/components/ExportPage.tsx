@@ -66,15 +66,29 @@ import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import type { ToastTone } from "./ui/toast-bar";
 
-export const GH_TOKEN_STORAGE = "msh_b50_gh_token";
+import {
+  GH_OAUTH_OPEN_EXPORT_KEY,
+  GH_OAUTH_STATE_KEY,
+  GH_TOKEN_STORAGE,
+  type CustomSkinZipHandle,
+  type ExportPageView,
+} from "../export-constants";
+export {
+  GH_OAUTH_OPEN_EXPORT_KEY,
+  GH_OAUTH_STATE_KEY,
+  GH_TOKEN_STORAGE,
+  type CustomSkinZipHandle,
+  type ExportPageView,
+};
+
 const GH_REPO_STORAGE = "msh_b50_gh_repo";
-export const GH_OAUTH_STATE_KEY = "msh_b50_gh_oauth_state";
-export const GH_OAUTH_OPEN_EXPORT_KEY = "msh_b50_open_export_after_oauth";
 
 const DESKTOP_SETUP_EXE_URL =
   "https://b50.bakapiano.com/downloads/maimai-b50-video-studio-win64-setup.exe";
 const DESKTOP_PORTABLE_ZIP_URL =
   "https://b50.bakapiano.com/downloads/maimai-b50-video-studio-win64-portable.zip";
+const DESKTOP_GITHUB_RELEASES_URL =
+  "https://github.com/bakapiano/maimai-b50-video-template/releases/latest";
 
 function buildTemplateCreateUrl(name: string): string {
   const safeName = encodeURIComponent(name.trim() || "my-maimai-b50-video");
@@ -189,14 +203,6 @@ function getPixelRateFactor(resolution: "1080p" | "720p", fps: number): number {
   return fps <= 30 ? 0.55 : 1.0;
 }
 
-export interface CustomSkinZipHandle {
-  name: string;
-  blob: Blob;
-  skinId: string;
-  skinName: string;
-}
-
-export type ExportPageView = "select" | "local" | "cloud" | "github" | "json";
 type ExportTab = "local" | "github" | "cloud";
 type GhStepNum = 1 | 2 | 3;
 
@@ -1395,6 +1401,17 @@ export function ExportPage({
                         >
                           <Download className="h-3.5 w-3.5" />
                           <span>便携版 (.zip)</span>
+                        </a>
+                      </div>
+                      <div className="flex items-center justify-end">
+                        <a
+                          href={DESKTOP_GITHUB_RELEASES_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          <span>GitHub Releases 备用下载</span>
+                          <ExternalLink className="h-3 w-3" />
                         </a>
                       </div>
                     </div>

@@ -7,6 +7,7 @@ import {
   type ChartDifficulty,
   type PreparedAudioEvent,
 } from "@engine";
+import type { SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "./adapter";
 import {
   fetchAssetWithFallback,
@@ -54,60 +55,11 @@ export function getAudioContextOutputTime(audioContext: AudioContext): number {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Shared AudioContext + Non-Blocking Hit-Sound AudioManager + WAV Warmup
+// 2. Shared AudioContext + Non-Blocking Lazy Hit-Sound AudioManager (.m4a)
 // ---------------------------------------------------------------------------
-
-const HIT_SOUND_FILES = [
-  "answer.wav",
-  "tap.wav",
-  "touch.wav",
-  "break.wav",
-  "slide.wav",
-  "cheer.wav",
-  "ex.wav",
-  "firework.wav",
-  "break_slide.wav",
-  "break_slide_cheer.wav",
-  "touch_hold.wav",
-] as const;
-
-let hitSoundWarmStarted = false;
-
-export function warmHitSoundHttpCache(): void {
-  if (hitSoundWarmStarted || typeof window === "undefined") return;
-  hitSoundWarmStarted = true;
-
-  const startWarm = () => {
-    const base = import.meta.env.BASE_URL.replace(/\/+$/, "");
-    const urls = new Set<string>();
-    for (const file of HIT_SOUND_FILES) {
-      urls.add(`${base}/assets/maimai/chart/${file}`);
-    }
-    urls.add(`${base}/assets/maimai/chart/sensor.webp`);
-
-    const queue = Array.from(urls);
-    const concurrency = 3;
-    const worker = async () => {
-      while (queue.length > 0) {
-        const u = queue.shift()!;
-        try {
-          await fetch(u, { cache: "force-cache" });
-        } catch {
-          // ignore offline/prefetch errors
-        }
-      }
-    };
-    for (let i = 0; i < concurrency; i++) {
-      void worker();
-    }
-  };
-
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(startWarm, { timeout: 1500 });
-  } else {
-    globalThis.setTimeout(startWarm, 400);
-  }
-}
+// Hit sounds are fetched & decoded lazily on the first Play click (via
+// AudioManager.init(), transparently rewritten to compact `.m4a` in main.tsx)
+// so initial page load never wastes bandwidth or connections on mobile / GH Pages.
 
 let sharedAudioCtx: AudioContext | null = null;
 let sharedAudioMgr: AudioManager | null = null;
@@ -349,6 +301,121 @@ export async function loadMusicAudioBuffer(
   return entry?.buffer ?? null;
 }
 
+const urlAudioBufferCache = new Map<string, AudioBuffer>();
+const urlAudioInFlight = new Map<
+  string,
+  { promise: Promise<AudioBuffer | null>; ac: AbortController; waiters: number }
+>();
+
+/**
+ * Resolves a skin's `slideAudio.opening` / `slideAudio.ending` relative path (including sibling
+ * paths like `../maigen-circle/assets/audio/opening.m4a` and custom `.zip` blob URLs) into a
+ * fetchable browser URL.
+ */
+export function resolveSkinSlideAudioUrl(
+  manifest: SkinManifest,
+  kind: "opening" | "ending" | "none",
+): string | null {
+  if (kind === "none") return null;
+  const rel = manifest.slideAudio?.[kind]?.trim();
+  if (!rel) return null;
+  if (
+    rel.startsWith("http://") ||
+    rel.startsWith("https://") ||
+    rel.startsWith("blob:") ||
+    rel.startsWith("/")
+  ) {
+    return rel;
+  }
+  const baseRoot = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/${encodeURIComponent(manifest.id)}/`;
+  try {
+    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const resolved = new URL(rel, new URL(baseRoot, origin));
+    return `${resolved.pathname}${resolved.search}`;
+  } catch {
+    return `${baseRoot}${rel.replace(/^\.\//, "")}`;
+  }
+}
+
+/**
+ * Fetches & decodes a static/blob audio URL (e.g. skin OP/ED slide BGM `.m4a`) into a cached
+ * Web Audio `AudioBuffer`, honoring `AbortSignal` and deduplicating concurrent requests.
+ */
+export async function loadAudioBufferFromUrl(
+  url: string,
+  signal?: AbortSignal,
+): Promise<AudioBuffer | null> {
+  if (!url || signal?.aborted) return null;
+  const cached = urlAudioBufferCache.get(url);
+  if (cached) return cached;
+
+  let entry = urlAudioInFlight.get(url);
+  if (!entry) {
+    const ac = new AbortController();
+    const task = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const res = await fetch(url, { signal: ac.signal });
+        if (!res.ok || ac.signal.aborted) return null;
+        const arrBuf = await res.arrayBuffer();
+        if (ac.signal.aborted) return null;
+        const ctx = getSharedAudioContext();
+        const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+        if (ac.signal.aborted) return null;
+        urlAudioBufferCache.set(url, decoded);
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        if (urlAudioInFlight.get(url)?.ac === ac) {
+          urlAudioInFlight.delete(url);
+        }
+      }
+    })();
+    entry = { promise: task, ac, waiters: 0 };
+    urlAudioInFlight.set(url, entry);
+  }
+
+  entry.waiters += 1;
+  let released = false;
+  const releaseWaiter = (shouldAbortIfLast: boolean) => {
+    if (released || !entry) return;
+    released = true;
+    entry.waiters = Math.max(0, entry.waiters - 1);
+    if (shouldAbortIfLast && entry.waiters === 0) {
+      entry.ac.abort();
+      if (urlAudioInFlight.get(url) === entry) {
+        urlAudioInFlight.delete(url);
+      }
+    }
+  };
+
+  if (!signal) {
+    try {
+      return await entry.promise;
+    } finally {
+      releaseWaiter(false);
+    }
+  }
+
+  return new Promise<AudioBuffer | null>((resolve) => {
+    const onAbort = () => {
+      releaseWaiter(true);
+      resolve(null);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void entry!.promise.then((buf) => {
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) {
+        releaseWaiter(true);
+        resolve(null);
+        return;
+      }
+      releaseWaiter(false);
+      resolve(buf);
+    });
+  });
+}
+
 let globalActiveMusicSources = 0;
 
 export function getActiveWebAudioMusicSourceCount(): number {
@@ -363,6 +430,7 @@ export interface WebAudioStartOptions {
   fadeInSec?: number;
   fadeOutSec?: number;
   clipDurationSec?: number;
+  loop?: boolean;
   outputNode?: AudioNode;
 }
 
@@ -424,13 +492,20 @@ export class WebAudioMusicPlayer {
     const sourceNode = ctx.createBufferSource();
     const sourceGainNode = ctx.createGain();
     sourceNode.buffer = buffer;
+    if (opts.loop) {
+      sourceNode.loop = true;
+    }
 
     const startTime = ctx.currentTime + SOURCE_START_LEAD_TIME_S;
     const fadeIn = Math.max(SOURCE_CLICK_FADE_S, opts.fadeInSec ?? SOURCE_CLICK_FADE_S);
 
     // Handle negative startSec cleanly (e.g. lead-in before t=0 of MP3) without clamping audio early!
     const audioStartWhen = startSec < 0 ? startTime + -startSec : startTime;
-    const audioOffset = startSec < 0 ? 0 : Math.min(Math.max(0, startSec), Math.max(0, buffer.duration - 0.02));
+    const rawOffset = startSec < 0 ? 0 : Math.max(0, startSec);
+    const audioOffset =
+      opts.loop && buffer.duration > 0.1
+        ? rawOffset % buffer.duration
+        : Math.min(rawOffset, Math.max(0, buffer.duration - 0.02));
 
     sourceGainNode.gain.setValueAtTime(0, audioStartWhen);
     sourceGainNode.gain.linearRampToValueAtTime(1, audioStartWhen + fadeIn);
@@ -575,7 +650,7 @@ export interface PreviewMusicStartOptions {
   signal?: AbortSignal;
 }
 
-export type PreviewAudioClockSource = "webaudio-m4a" | "webaudio-mp3" | "none";
+export type PreviewAudioClockSource = "webaudio-m4a" | "webaudio-mp3" | "slide-bgm" | "none";
 
 /**
  * Unified Sample-Accurate Web Audio Preview Music Player:
@@ -648,6 +723,35 @@ export class PreviewAudioPlayer {
       return { started: false, mode: "none" };
     }
     this.mode = ok ? (entry.source === "m4a" ? "webaudio-m4a" : "webaudio-mp3") : "none";
+    return { started: ok, mode: this.mode };
+  }
+
+  async startUrl(
+    url: string,
+    startSec: number,
+    opts: PreviewMusicStartOptions & { loop?: boolean },
+  ): Promise<{ started: boolean; mode: PreviewAudioClockSource }> {
+    this.stop(true);
+    this.currentVolume = Math.max(0, Math.min(1, opts.volume));
+    if (!url || opts.signal?.aborted) return { started: false, mode: "none" };
+
+    const buffer = await loadAudioBufferFromUrl(url, opts.signal);
+    if (!buffer || opts.signal?.aborted) {
+      return { started: false, mode: "none" };
+    }
+
+    const ok = await this.webAudioPlayer.startAt(buffer, startSec, {
+      volume: this.currentVolume,
+      fadeInSec: opts.fadeInSec,
+      fadeOutSec: opts.fadeOutSec,
+      clipDurationSec: opts.clipDurationSec,
+      loop: opts.loop,
+    });
+    if (opts.signal?.aborted) {
+      this.webAudioPlayer.stop(true);
+      return { started: false, mode: "none" };
+    }
+    this.mode = ok ? "slide-bgm" : "none";
     return { started: ok, mode: this.mode };
   }
 

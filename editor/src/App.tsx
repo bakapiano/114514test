@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Disc3,
   Download,
+  HelpCircle,
   Moon,
   Palette,
   SlidersHorizontal,
@@ -14,6 +16,7 @@ import {
   DEFAULT_THEME,
   buildPlaybackOrder,
   createDefaultTextSlide,
+  resolveSlideBgmKind,
   type B50Data,
   type B50Entry,
   type B50RenderSettings,
@@ -27,19 +30,19 @@ import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import {
   detectStudioAdapterSync,
   subscribeDesktopAdapter,
+  type CloudAuthUser,
   type StudioAdapter,
 } from "./adapter";
+import { AccountMenu, type CloudSyncStatus } from "./components/AccountMenu";
 import {
-  ExportPage,
   GH_OAUTH_OPEN_EXPORT_KEY,
   GH_OAUTH_STATE_KEY,
   GH_TOKEN_STORAGE,
   type CustomSkinZipHandle,
   type ExportPageView,
-} from "./components/ExportPage";
-import { ImportModal } from "./components/ImportModal";
+} from "./export-constants";
 import { MobileVinylDock } from "./components/MobileVinylDock";
-import { SequencePreviewModal } from "./components/SequencePreviewModal";
+import type { TourStepId } from "./components/OnboardingTour";
 import { SlideEditorSection } from "./components/SlideEditorSection";
 import { StagePreview } from "./components/StagePreview";
 import { TimelineSidebar, getEntryKey } from "./components/TimelineSidebar";
@@ -50,7 +53,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Slider } from "./components/ui/slider";
 import { Switch } from "./components/ui/switch";
 import { ToastBar, type ToastMessage, type ToastTone } from "./components/ui/toast-bar";
-import { getGitHubUser, type GitHubUser } from "./github-api";
+import type { GitHubUser } from "./github-api";
 import {
   MSH_CLOUD_SESSION_KEY,
   MSH_OAUTH_INTENT_KEY,
@@ -61,16 +64,36 @@ import {
   fetchMshOAuthB50,
   importFromUrl,
   normalizeB50Json,
+  smartMergeB50,
+  startMshOAuthLogin,
 } from "./importers";
 import {
-  loadBuiltinSkinBundle,
+  ensureBuiltinSkinAssetsForView,
   resolveBuiltinSkinId,
   type LoadedBrowserSkin,
+  type SkinViewRequirement,
 } from "./skin-pack";
+
+const ExportPage = lazy(() =>
+  import("./components/ExportPage").then((m) => ({ default: m.ExportPage })),
+);
+const ImportModal = lazy(() =>
+  import("./components/ImportModal").then((m) => ({ default: m.ImportModal })),
+);
+const SequencePreviewModal = lazy(() =>
+  import("./components/SequencePreviewModal").then((m) => ({
+    default: m.SequencePreviewModal,
+  })),
+);
+const OnboardingTour = lazy(() =>
+  import("./components/OnboardingTour").then((m) => ({ default: m.OnboardingTour })),
+);
 
 const DRAFT_STORAGE_KEY = "msh_b50_video_studio_draft_v2";
 const UI_THEME_STORAGE_KEY = "msh_b50_ui_theme_v1";
 const PANE_WIDTHS_STORAGE_KEY = "msh_b50_pane_widths_v1";
+const ONBOARDING_SEEN_KEY = "msh_b50_onboarding_seen";
+const TOUR_DONE_KEY = "msh_b50_tour_done";
 const DEFAULT_LEFT_PANE_W = 372;
 const DEFAULT_RIGHT_PANE_W = 340;
 const MIN_SIDE_PANE_W = 280;
@@ -159,6 +182,42 @@ function isExchangingGhCodeOnLoad(): boolean {
   );
 }
 
+function hasOAuthOrAutoImportParams(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.has("code") ||
+    params.has("error") ||
+    params.has("installation_id") ||
+    params.has("setup_action") ||
+    params.has("importUrl")
+  );
+}
+
+function shouldOpenOnboardingOnLoad(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("onboarding") === "1") return true;
+  if (params.get("tour") === "1") return false;
+  if (isReturningFromGhOAuth() || isReturningFromMshCloudOAuth() || hasOAuthOrAutoImportParams()) {
+    return false;
+  }
+  try {
+    if (localStorage.getItem(MSH_CLOUD_SESSION_KEY)) return false;
+    if (localStorage.getItem(DRAFT_STORAGE_KEY)) return false;
+    if (localStorage.getItem(ONBOARDING_SEEN_KEY) === "1") return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function shouldAutoStartTourParam(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get("tour") === "1";
+}
+
 function loadSavedDraftSync(): B50Data | null {
   if (typeof window === "undefined") return null;
   try {
@@ -217,7 +276,13 @@ export default function App() {
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
   const [isStagePlaying, setIsStagePlaying] = useState(false);
-  const [showImport, setShowImport] = useState(false);
+  const [isOnboardingImport, setIsOnboardingImport] = useState<boolean>(() =>
+    shouldOpenOnboardingOnLoad(),
+  );
+  const [showImport, setShowImport] = useState<boolean>(() => shouldOpenOnboardingOnLoad());
+  const [showTour, setShowTour] = useState(false);
+  const tourStartTimerRef = useRef<number | null>(null);
+  const tourAutoParamHandledRef = useRef(false);
   const [showExport, setShowExport] = useState<boolean>(
     () => isReturningFromGhOAuth() || isReturningFromMshCloudOAuth(),
   );
@@ -234,13 +299,30 @@ export default function App() {
   const [ghUser, setGhUser] = useState<GitHubUser | null>(null);
   const [ghOAuthLoading, setGhOAuthLoading] = useState<boolean>(() => isExchangingGhCodeOnLoad());
 
-  // Cloud Render (maimai score hub BFF) session state
+  // Cloud Render & Unified Account (maimai score hub BFF JWT + Cloud Draft Sync)
   const [cloudToken, setCloudToken] = useState(
     () => localStorage.getItem(MSH_CLOUD_SESSION_KEY) || "",
   );
+  const [cloudUser, setCloudUser] = useState<CloudAuthUser | null>(null);
   const [cloudAuthLoading, setCloudAuthLoading] = useState<boolean>(() =>
     isReturningFromMshCloudOAuth(),
   );
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>("idle");
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null);
+  const [cloudConflict, setCloudConflict] = useState<{
+    version: number;
+    updatedAt: string | null;
+    b50: B50Data | null;
+  } | null>(null);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const cloudDraftVersionRef = useRef<number | undefined>(undefined);
+  const cloudSaveTimerRef = useRef<number | null>(null);
+  const suppressNextCloudSaveRef = useRef(false);
+  const oauthCallbackInFlightRef = useRef(false);
+  const cloudTokenRef = useRef(cloudToken);
+  cloudTokenRef.current = cloudToken;
+  const cloudUserRef = useRef(cloudUser);
+  cloudUserRef.current = cloudUser;
 
   // Custom .zip Skin Pack + Built-in static Skin Pack assets state
   const [customSkin, setCustomSkin] = useState<LoadedBrowserSkin | null>(null);
@@ -276,6 +358,91 @@ export default function App() {
   const draftDirtyRef = useRef(false);
   const draftTimerRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
+
+  // Clear any pending tour-start timer on unmount
+  useEffect(() => {
+    return () => {
+      if (tourStartTimerRef.current !== null) {
+        window.clearTimeout(tourStartTimerRef.current);
+        tourStartTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleTourIfNeeded = useCallback((force = false) => {
+    if (tourStartTimerRef.current !== null) {
+      window.clearTimeout(tourStartTimerRef.current);
+      tourStartTimerRef.current = null;
+    }
+    if (!force) {
+      try {
+        if (localStorage.getItem(TOUR_DONE_KEY) === "1") return;
+      } catch {
+        // ignore
+      }
+    }
+    tourStartTimerRef.current = window.setTimeout(() => {
+      tourStartTimerRef.current = null;
+      setShowTour(true);
+    }, 250);
+  }, []);
+
+  const markOnboardingSeen = useCallback(() => {
+    try {
+      localStorage.setItem(ONBOARDING_SEEN_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setIsOnboardingImport(false);
+  }, []);
+
+  const handleCloseImportModal = useCallback(() => {
+    const wasOnboarding = isOnboardingImport;
+    setShowImport(false);
+    if (wasOnboarding) {
+      markOnboardingSeen();
+      scheduleTourIfNeeded(false);
+    }
+  }, [isOnboardingImport, markOnboardingSeen, scheduleTourIfNeeded]);
+
+  const handleTourEnterStep = useCallback(
+    (stepId: TourStepId) => {
+      if (stepId === "stage" || stepId === "clip-track") {
+        // Ensure a song (not a text slide) is selected so audio/clip track is rendered & highlighted
+        if (selectedSlideIdRef.current !== null) {
+          setSelectedSlideId(null);
+          if (!activeEntryRef.current && latestDataRef.current) {
+            const firstSong =
+              latestDataRef.current.b15[0] ?? latestDataRef.current.b35[0] ?? null;
+            if (firstSong) {
+              setSelectedKey(getEntryKey(firstSong));
+            }
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  const handleCloseTour = useCallback(() => {
+    setShowTour(false);
+    try {
+      localStorage.setItem(TOUR_DONE_KEY, "1");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Support explicit ?tour=1 query param once workspace data is hydrated (React StrictMode safe)
+  useEffect(() => {
+    if (!data || showExport || tourAutoParamHandledRef.current) return;
+    if (!shouldAutoStartTourParam()) return;
+    const timer = window.setTimeout(() => {
+      tourAutoParamHandledRef.current = true;
+      setShowTour(true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [data, showExport]);
 
   // Sync Dark / Light theme class on <html>
   useEffect(() => {
@@ -401,6 +568,178 @@ export default function App() {
     setToast({ id: toastIdRef.current, text, tone });
   }, []);
 
+  const applyCloudDraftToWorkspace = useCallback(
+    (rawDraft: B50Data, version: number, updatedAt: string | null) => {
+      const normalized = normalizeB50Json(rawDraft);
+      cloudDraftVersionRef.current = version;
+      setCloudLastSyncedAt(updatedAt);
+      setCloudSyncStatus("synced");
+      setCloudConflict(null);
+      suppressNextCloudSaveRef.current = true;
+      setData(normalized);
+      setSelectedSlideId(null);
+      setSelectedKey("");
+      try {
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [],
+  );
+
+  const pushDraftToCloudNow = useCallback(
+    async (
+      draftData: B50Data,
+      opts?: { tokenOverride?: string; force?: boolean },
+    ): Promise<boolean> => {
+      const token = (opts?.tokenOverride ?? cloudTokenRef.current).trim() || undefined;
+      setCloudSyncStatus("syncing");
+      try {
+        const res = await adapter.saveCloudDraft(draftData, {
+          sessionToken: token,
+          expectedVersion: opts?.force ? undefined : cloudDraftVersionRef.current,
+          force: opts?.force,
+        });
+        if (res.ok) {
+          cloudDraftVersionRef.current = res.version;
+          setCloudLastSyncedAt(res.updatedAt);
+          setCloudSyncStatus("synced");
+          setCloudConflict(null);
+          return true;
+        }
+        setCloudSyncStatus("conflict");
+        setCloudConflict({
+          version: res.version,
+          updatedAt: res.updatedAt,
+          b50: res.b50,
+        });
+        return false;
+      } catch (err) {
+        const status = (err as Error & { status?: number }).status;
+        if (status === 401) {
+          try {
+            localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
+          } catch {
+            // ignore
+          }
+          setCloudToken("");
+          setCloudUser(null);
+          setCloudSyncStatus("idle");
+          setCloudConflict(null);
+          cloudDraftVersionRef.current = undefined;
+          notify("登录状态已失效，已切换至离线模式", "info");
+          return false;
+        }
+        setCloudSyncStatus("error");
+        return false;
+      }
+    },
+    [adapter, notify],
+  );
+
+  // Hydrate unified BFF session + cloud draft on load (Bearer JWT OR same-origin HttpOnly cookie)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hasMshCallback = Boolean(sessionStorage.getItem(MSH_OAUTH_STATE_KEY) && params.get("code"));
+    if (hasMshCallback || oauthCallbackInFlightRef.current || cloudUserRef.current) return;
+
+    const tok = cloudToken.trim();
+    if (!tok && adapter.kind !== "web-official") return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await adapter.getCloudMe(tok || undefined);
+        if (cancelled) return;
+        setCloudUser(me.user);
+        setShowImport(false);
+        setIsOnboardingImport(false);
+        if (me.hasDraft === false) {
+          cloudDraftVersionRef.current = 0;
+          setCloudSyncStatus("idle");
+          return;
+        }
+        const draft = await adapter.getCloudDraft(tok || undefined);
+        if (cancelled) return;
+        if (draft.exists && draft.b50) {
+          applyCloudDraftToWorkspace(draft.b50, draft.version, draft.updatedAt);
+          setSaveStatus("已恢复云端草稿");
+        } else {
+          cloudDraftVersionRef.current = 0;
+          setCloudSyncStatus("idle");
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const status = (err as Error & { status?: number }).status;
+        if (status === 401 && tok) {
+          try {
+            localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
+          } catch {
+            // ignore
+          }
+          setCloudToken("");
+          setCloudUser(null);
+          setCloudSyncStatus("idle");
+          cloudDraftVersionRef.current = undefined;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adapter, cloudToken, applyCloudDraftToWorkspace]);
+
+  const handleLogoutCloud = useCallback(async () => {
+    const tok = cloudTokenRef.current;
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    await adapter.logoutCloudSession(tok || undefined);
+    try {
+      localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
+    } catch {
+      // ignore
+    }
+    setCloudToken("");
+    setCloudUser(null);
+    setCloudSyncStatus("idle");
+    setCloudLastSyncedAt(null);
+    setCloudConflict(null);
+    cloudDraftVersionRef.current = undefined;
+    notify("已退出登录，当前为离线模式", "info");
+  }, [adapter, notify]);
+
+  const handleSyncLatestB50 = useCallback(() => {
+    void startMshOAuthLogin("sync").catch((err) => {
+      notify((err as Error).message || String(err), "error");
+    });
+  }, [notify]);
+
+  const handleResolveConflictLoadCloud = useCallback(() => {
+    if (!cloudConflict?.b50) {
+      setCloudConflict(null);
+      return;
+    }
+    applyCloudDraftToWorkspace(cloudConflict.b50, cloudConflict.version, cloudConflict.updatedAt);
+    notify("已加载云端最新草稿", "success");
+  }, [cloudConflict, applyCloudDraftToWorkspace, notify]);
+
+  const handleResolveConflictOverwriteCloud = useCallback(async () => {
+    if (!latestDataRef.current) return;
+    setResolvingConflict(true);
+    try {
+      const ok = await pushDraftToCloudNow(latestDataRef.current, { force: true });
+      if (ok) {
+        notify("已使用本地草稿覆盖云端", "success");
+      }
+    } finally {
+      setResolvingConflict(false);
+    }
+  }, [pushDraftToCloudNow, notify]);
+
   // Handle OAuth `?code=...` / `?error=...` callbacks on page load:
   // Disambiguate maimai score hub PKCE OAuth FIRST before falling through to GitHub OAuth.
   useEffect(() => {
@@ -411,7 +750,8 @@ export default function App() {
 
     if (hasMshPending && (code || oauthError)) {
       const returnedState = params.get("state");
-      const isCloudIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY) === "cloud";
+      const rawIntent = sessionStorage.getItem(MSH_OAUTH_INTENT_KEY);
+      const isCloudIntent = rawIntent === "cloud";
       const cleanUrl = `${window.location.origin}${window.location.pathname}`;
       window.history.replaceState({}, "", cleanUrl);
 
@@ -428,54 +768,135 @@ export default function App() {
       }
 
       if (code) {
+        oauthCallbackInFlightRef.current = true;
         if (isCloudIntent) {
           setExportInitialView("cloud");
           setShowExport(true);
           setCloudAuthLoading(true);
           setSaveStatus("正在登录云端渲染服务...");
+        } else if (rawIntent === "sync") {
+          setSaveStatus("正在同步主站最新 B50 成绩...");
         } else {
-          setSaveStatus("正在从 maimai score hub 导入 B50 成绩...");
+          setSaveStatus("正在登录 maimai score hub 并同步数据...");
         }
 
         exchangeMshOAuthCode(code, returnedState)
           .then(async ({ accessToken, intent }) => {
-            if (intent === "cloud") {
+            // Exchange MSH token for independent 30-day B50 Studio BFF HS256 JWT
+            let sessionToken = "";
+            let signedUser: CloudAuthUser | null = null;
+            try {
               const session = await adapter.exchangeCloudSession(accessToken);
+              sessionToken = session.token;
+              signedUser = session.user;
               localStorage.setItem(MSH_CLOUD_SESSION_KEY, session.token);
               setCloudToken(session.token);
-              const name = session.user.displayName || session.user.username || "maimai score hub";
-              setSaveStatus(`已登录云端渲染：${name}`);
-              notify(`已登录 maimai score hub（${name}）`, "success");
+              setCloudUser(session.user);
+            } catch (sessionErr) {
+              if (intent === "cloud") {
+                throw sessionErr;
+              }
+            }
+
+            const userName = signedUser?.displayName || signedUser?.username || "maimai score hub";
+
+            if (intent === "cloud") {
+              setSaveStatus(`已登录云端渲染：${userName}`);
+              notify(`已登录 maimai score hub（${userName}）`, "success");
               return;
             }
 
-            // Silent parallel cloud-session exchange (best-effort, non-fatal!)
-            const silentCloudPromise = adapter
-              .exchangeCloudSession(accessToken)
-              .then((session) => {
-                localStorage.setItem(MSH_CLOUD_SESSION_KEY, session.token);
-                setCloudToken(session.token);
-              })
-              .catch(() => {});
+            if (intent === "login" && sessionToken) {
+              const draft = await adapter.getCloudDraft(sessionToken).catch(() => null);
+              if (draft?.exists && draft.b50) {
+                applyCloudDraftToWorkspace(draft.b50, draft.version, draft.updatedAt);
+                const msg = `已登录并恢复云端草稿（${userName}）`;
+                setSaveStatus(msg);
+                notify(msg, "success");
+                markOnboardingSeen();
+                scheduleTourIfNeeded(false);
+                return;
+              }
 
+              const { data: fresh, label } = await fetchMshOAuthB50(accessToken);
+              const localDraft = loadSavedDraftSync();
+              const finalData = localDraft ? smartMergeB50(localDraft, fresh).merged : fresh;
+              suppressNextCloudSaveRef.current = true;
+              setData(finalData);
+              setSelectedSlideId(null);
+              setSelectedKey("");
+              try {
+                localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(finalData));
+              } catch {
+                // ignore
+              }
+              await pushDraftToCloudNow(finalData, { tokenOverride: sessionToken, force: true });
+              const okMsg = `已登录并导入 ${label} 的 B50 成绩`;
+              setSaveStatus(okMsg);
+              notify(okMsg, "success");
+              markOnboardingSeen();
+              scheduleTourIfNeeded(false);
+              return;
+            }
+
+            if (intent === "sync") {
+              const { data: fresh } = await fetchMshOAuthB50(accessToken);
+              let baseData = latestDataRef.current ?? loadSavedDraftSync();
+              if (!baseData && sessionToken) {
+                const remote = await adapter.getCloudDraft(sessionToken).catch(() => null);
+                if (remote?.exists && remote.b50) {
+                  baseData = normalizeB50Json(remote.b50);
+                  cloudDraftVersionRef.current = remote.version;
+                }
+              }
+              const { merged, stats } = baseData
+                ? smartMergeB50(baseData, fresh)
+                : {
+                    merged: fresh,
+                    stats: { matchedSongs: 0, customizedPreserved: 0, addedSongs: fresh.b35.length + fresh.b15.length, removedSongs: 0 },
+                  };
+              suppressNextCloudSaveRef.current = true;
+              setData(merged);
+              setSelectedSlideId(null);
+              setSelectedKey("");
+              try {
+                localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(merged));
+              } catch {
+                // ignore
+              }
+              if (sessionToken) {
+                await pushDraftToCloudNow(merged, { tokenOverride: sessionToken });
+              }
+              const okMsg =
+                stats.customizedPreserved > 0
+                  ? `已同步最新 B50（保留 ${stats.customizedPreserved} 首单曲微调，新增 ${stats.addedSongs} 首）`
+                  : `已同步最新 B50（更新 ${stats.matchedSongs} 首，新增 ${stats.addedSongs} 首）`;
+              setSaveStatus(okMsg);
+              notify(okMsg, "success");
+              return;
+            }
+
+            // Standard import intent
             const { data: imported, label } = await fetchMshOAuthB50(accessToken);
-            setData((prev) => {
-              if (!prev) return imported;
-              return {
-                ...imported,
-                settings: prev.settings
-                  ? { ...imported.settings, ...prev.settings }
-                  : imported.settings,
-                theme: prev.theme ? { ...imported.theme, ...prev.theme } : imported.theme,
-                skin: prev.skin ?? imported.skin,
-              };
-            });
+            const existingSaved = loadSavedDraftSync();
+            const finalData = existingSaved ? smartMergeB50(existingSaved, imported).merged : imported;
+            suppressNextCloudSaveRef.current = Boolean(sessionToken);
+            setData(finalData);
             setSelectedSlideId(null);
             setSelectedKey("");
+            try {
+              localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(finalData));
+            } catch {
+              // ignore
+            }
+            if (sessionToken) {
+              await pushDraftToCloudNow(finalData, { tokenOverride: sessionToken, force: true });
+            }
             const okMsg = `已从 maimai score hub 导入 ${label} 的 B50 成绩`;
             setSaveStatus(okMsg);
             notify(okMsg, "success");
-            void silentCloudPromise;
+            markOnboardingSeen();
+            scheduleTourIfNeeded(false);
           })
           .catch((err) => {
             const errMsg = (err as Error).message || String(err);
@@ -483,6 +904,7 @@ export default function App() {
             notify(errMsg, "error");
           })
           .finally(() => {
+            oauthCallbackInFlightRef.current = false;
             if (isCloudIntent) setCloudAuthLoading(false);
           });
         return;
@@ -502,7 +924,8 @@ export default function App() {
       }
       const savedTok = localStorage.getItem(GH_TOKEN_STORAGE);
       if (savedTok) {
-        getGitHubUser(savedTok)
+        void import("./github-api")
+          .then(({ getGitHubUser }) => getGitHubUser(savedTok))
           .then((u) => setGhUser(u))
           .catch(() => {});
       }
@@ -543,6 +966,7 @@ export default function App() {
         const tok = res.access_token;
         localStorage.setItem(GH_TOKEN_STORAGE, tok);
         setGhToken(tok);
+        const { getGitHubUser } = await import("./github-api");
         const user = await getGitHubUser(tok);
         setGhUser(user);
         setSaveStatus(`已连接 @${user.login}`);
@@ -637,6 +1061,33 @@ export default function App() {
       flushDraftToStorage(false);
     };
   }, [flushDraftToStorage]);
+
+  // 2-second debounced cloud draft auto-save while signed in
+  useEffect(() => {
+    if (!data || !cloudUser) return;
+    if (!hydratedRef.current) return;
+    if (suppressNextCloudSaveRef.current) {
+      suppressNextCloudSaveRef.current = false;
+      return;
+    }
+    if (cloudConflict) return;
+
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+    }
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      cloudSaveTimerRef.current = null;
+      if (!latestDataRef.current) return;
+      void pushDraftToCloudNow(latestDataRef.current);
+    }, 2000);
+
+    return () => {
+      if (cloudSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+    };
+  }, [data, cloudUser, cloudConflict, pushDraftToCloudNow]);
 
   useEffect(() => {
     latestDataRef.current = data;
@@ -832,23 +1283,52 @@ export default function App() {
     setSkinVersion((v) => v + 1);
   };
 
-  // Hydrate built-in skin static assets (maigen-prism, scorehub-card, maigen-circle)
+  // Hydrate built-in skin static assets progressively and strictly on-demand for the active clip/slide
   const activeBuiltinSkinId = customSkin
     ? null
     : resolveBuiltinSkinId(data?.skin?.id || data?.theme?.preset);
+  const activeUserRating = data?.user?.rating;
+
+  const ensureActiveSkinForView = useCallback(
+    (req: SkinViewRequirement) => {
+      if (!activeBuiltinSkinId) return;
+      const targetId = activeBuiltinSkinId;
+      const applyBundle = (bundle: { manifest: SkinManifest; assets: SkinLoadedAssets }) => {
+        setBuiltinBundle({ id: targetId, ...bundle });
+        setSkinVersion((v) => v + 1);
+      };
+      void ensureBuiltinSkinAssetsForView(targetId, req, applyBundle);
+    },
+    [activeBuiltinSkinId],
+  );
 
   useEffect(() => {
     if (!activeBuiltinSkinId) return;
     let cancelled = false;
-    loadBuiltinSkinBundle(activeBuiltinSkinId).then((bundle) => {
+    let applied = false;
+    const targetId = activeBuiltinSkinId;
+    const applyBundle = (bundle: { manifest: SkinManifest; assets: SkinLoadedAssets }) => {
       if (cancelled) return;
-      setBuiltinBundle({ id: activeBuiltinSkinId, ...bundle });
+      applied = true;
+      setBuiltinBundle({ id: targetId, ...bundle });
       setSkinVersion((v) => v + 1);
+    };
+    void ensureBuiltinSkinAssetsForView(
+      targetId,
+      {
+        entry: selectedSlideId ? null : activeEntry,
+        needsIntroBg: Boolean(selectedSlideId),
+        userRating: activeUserRating,
+      },
+      applyBundle,
+    ).then((bundle) => {
+      if (cancelled || applied) return;
+      applyBundle(bundle);
     });
     return () => {
       cancelled = true;
     };
-  }, [activeBuiltinSkinId]);
+  }, [activeBuiltinSkinId, activeEntry, selectedSlideId, activeUserRating]);
 
   const activeSlide = useMemo(() => {
     if (!selectedSlideId || !data) return null;
@@ -897,70 +1377,260 @@ export default function App() {
 
   // === Reusable Panel Sections ===
 
-  const renderSongInspector = () =>
-    activeEntry ? (
+  const renderSongInspector = () => {
+    if (!activeEntry) return null;
+
+    const stepBtnClass =
+      "flex h-10 items-center justify-center rounded-lg border border-border bg-secondary/80 font-mono text-xs font-semibold tabular-nums text-foreground transition-colors hover:bg-secondary active:scale-95 cursor-pointer select-none";
+
+    const adjustClipStart = (deltaSec: number) => {
+      const liveAutoStart =
+        typeof window !== "undefined" &&
+        typeof window.__B50_STAGE_DEBUG__?.clipStartSec === "number" &&
+        Number.isFinite(window.__B50_STAGE_DEBUG__.clipStartSec)
+          ? window.__B50_STAGE_DEBUG__.clipStartSec
+          : 0;
+      const base = activeEntry.clipStartSec ?? liveAutoStart;
+      const next = Math.max(0, Math.round((base + deltaSec) * 10) / 10);
+      updateEntry(activeEntry, { clipStartSec: next });
+    };
+
+    const adjustClipDuration = (deltaSec: number) => {
+      const cur = activeEntry.clipDurationSec ?? settings.clipDurationSec;
+      const next = Math.min(30, Math.max(3, Math.round(cur + deltaSec)));
+      setClipDurationDraft(null);
+      updateEntry(activeEntry, {
+        clipDurationSec: next === settings.clipDurationSec ? undefined : next,
+      });
+    };
+
+    return (
       <div className="space-y-3.5">
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-muted-foreground">起点</label>
-            <Input
-              type="number"
-              step="0.5"
-              min="0"
-              placeholder="自动裁剪"
-              value={activeEntry.clipStartSec ?? ""}
-              onChange={(e) =>
-                updateEntry(activeEntry, {
-                  clipStartSec: e.target.value === "" ? undefined : Number(e.target.value),
-                })
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-muted-foreground">时长（秒）</label>
-            <Input
-              type="number"
-              step="1"
-              min="4"
-              max="30"
-              data-testid="song-clip-duration-input"
-              value={clipDurationDraft ?? String(activeEntry.clipDurationSec ?? settings.clipDurationSec)}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setClipDurationDraft(raw);
-                if (raw.trim() === "") return;
-                const parsed = Number(raw);
-                if (!Number.isFinite(parsed)) return;
-                if (parsed >= 4 && parsed <= 30) {
-                  updateEntry(activeEntry, {
-                    clipDurationSec: parsed === settings.clipDurationSec ? undefined : parsed,
-                  });
-                }
-              }}
-              onBlur={() => {
-                if (clipDurationDraft !== null) {
-                  if (clipDurationDraft.trim() === "") {
-                    updateEntry(activeEntry, { clipDurationSec: undefined });
-                  } else {
-                    const parsed = Number(clipDurationDraft);
-                    if (Number.isFinite(parsed)) {
-                      const clamped = Math.min(30, Math.max(4, parsed));
+        {isMobile ? (
+          <div className="space-y-3" data-testid="mobile-clip-stepper">
+            {/* Row 1: 起点（秒） */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-muted-foreground">起点（秒）</label>
+                <button
+                  type="button"
+                  data-testid="mobile-auto-clip-btn"
+                  disabled={activeEntry.clipStartSec === undefined}
+                  onClick={() => updateEntry(activeEntry, { clipStartSec: undefined })}
+                  className="text-[11px] font-medium text-sky-600 transition-opacity hover:underline disabled:opacity-40 dark:text-sky-400 cursor-pointer disabled:cursor-default"
+                  title="恢复按 Note 密度自动裁剪起点"
+                >
+                  自动裁剪
+                </button>
+              </div>
+              <div className="grid grid-cols-[44px_44px_minmax(0,1fr)_44px_44px] gap-1.5">
+                <button
+                  type="button"
+                  data-testid="mobile-start-minus5"
+                  onClick={() => adjustClipStart(-5)}
+                  className={stepBtnClass}
+                >
+                  -5
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-start-minus1"
+                  onClick={() => adjustClipStart(-1)}
+                  className={stepBtnClass}
+                >
+                  -1
+                </button>
+                <Input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  placeholder="自动裁剪"
+                  data-testid="mobile-start-input"
+                  className="h-10 text-center font-mono tabular-nums"
+                  value={activeEntry.clipStartSec ?? ""}
+                  onChange={(e) =>
+                    updateEntry(activeEntry, {
+                      clipStartSec:
+                        e.target.value === ""
+                          ? undefined
+                          : Math.max(0, Math.round(Number(e.target.value) * 10) / 10),
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  data-testid="mobile-start-plus1"
+                  onClick={() => adjustClipStart(1)}
+                  className={stepBtnClass}
+                >
+                  +1
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-start-plus5"
+                  onClick={() => adjustClipStart(5)}
+                  className={stepBtnClass}
+                >
+                  +5
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: 时长（秒） */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-medium text-muted-foreground">时长（秒）</label>
+              <div className="grid grid-cols-[44px_44px_minmax(0,1fr)_44px_44px] gap-1.5">
+                <button
+                  type="button"
+                  data-testid="mobile-dur-minus5"
+                  onClick={() => adjustClipDuration(-5)}
+                  className={stepBtnClass}
+                >
+                  -5
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-dur-minus1"
+                  onClick={() => adjustClipDuration(-1)}
+                  className={stepBtnClass}
+                >
+                  -1
+                </button>
+                <Input
+                  type="number"
+                  step="1"
+                  min="3"
+                  max="30"
+                  data-testid="song-clip-duration-input"
+                  className="h-10 text-center font-mono tabular-nums"
+                  value={clipDurationDraft ?? String(activeEntry.clipDurationSec ?? settings.clipDurationSec)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setClipDurationDraft(raw);
+                    if (raw.trim() === "") return;
+                    const parsed = Number(raw);
+                    if (!Number.isFinite(parsed)) return;
+                    if (parsed >= 3 && parsed <= 30) {
                       updateEntry(activeEntry, {
-                        clipDurationSec: clamped === settings.clipDurationSec ? undefined : clamped,
+                        clipDurationSec: parsed === settings.clipDurationSec ? undefined : parsed,
                       });
                     }
-                  }
-                  setClipDurationDraft(null);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.currentTarget.blur();
-                }
-              }}
-            />
+                  }}
+                  onBlur={() => {
+                    if (clipDurationDraft !== null) {
+                      if (clipDurationDraft.trim() === "") {
+                        updateEntry(activeEntry, { clipDurationSec: undefined });
+                      } else {
+                        const parsed = Number(clipDurationDraft);
+                        if (Number.isFinite(parsed)) {
+                          const clamped = Math.min(30, Math.max(3, Math.round(parsed)));
+                          updateEntry(activeEntry, {
+                            clipDurationSec: clamped === settings.clipDurationSec ? undefined : clamped,
+                          });
+                        }
+                      }
+                      setClipDurationDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="mobile-dur-plus1"
+                  onClick={() => adjustClipDuration(1)}
+                  className={stepBtnClass}
+                >
+                  +1
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-dur-plus5"
+                  onClick={() => adjustClipDuration(5)}
+                  className={stepBtnClass}
+                >
+                  +5
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">起点</label>
+                <button
+                  type="button"
+                  disabled={activeEntry.clipStartSec === undefined}
+                  onClick={() => updateEntry(activeEntry, { clipStartSec: undefined })}
+                  className="text-[10.5px] font-medium text-sky-600 transition-opacity hover:underline disabled:opacity-40 dark:text-sky-400 cursor-pointer disabled:cursor-default"
+                  title="恢复按 Note 密度自动裁剪起点"
+                >
+                  自动裁剪
+                </button>
+              </div>
+              <Input
+                type="number"
+                step="0.5"
+                min="0"
+                placeholder="自动裁剪"
+                value={activeEntry.clipStartSec ?? ""}
+                onChange={(e) =>
+                  updateEntry(activeEntry, {
+                    clipStartSec: e.target.value === "" ? undefined : Number(e.target.value),
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-medium text-muted-foreground">时长（秒）</label>
+              <Input
+                type="number"
+                step="1"
+                min="3"
+                max="30"
+                data-testid="song-clip-duration-input"
+                value={clipDurationDraft ?? String(activeEntry.clipDurationSec ?? settings.clipDurationSec)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setClipDurationDraft(raw);
+                  if (raw.trim() === "") return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  if (parsed >= 3 && parsed <= 30) {
+                    updateEntry(activeEntry, {
+                      clipDurationSec: parsed === settings.clipDurationSec ? undefined : parsed,
+                    });
+                  }
+                }}
+                onBlur={() => {
+                  if (clipDurationDraft !== null) {
+                    if (clipDurationDraft.trim() === "") {
+                      updateEntry(activeEntry, { clipDurationSec: undefined });
+                    } else {
+                      const parsed = Number(clipDurationDraft);
+                      if (Number.isFinite(parsed)) {
+                        const clamped = Math.min(30, Math.max(3, Math.round(parsed)));
+                        updateEntry(activeEntry, {
+                          clipDurationSec: clamped === settings.clipDurationSec ? undefined : clamped,
+                        });
+                      }
+                    }
+                    setClipDurationDraft(null);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         <BufferedCommentField
           syncKey={entryKey(activeEntry)}
@@ -1008,7 +1678,7 @@ export default function App() {
                     e.currentTarget.blur();
                   }
                 }}
-                className="h-6 w-14 rounded-[4px] border border-input bg-background px-1.5 text-right font-mono text-[11px] font-semibold tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="h-7 sm:h-6 w-16 sm:w-14 rounded-[4px] border border-input bg-background px-1.5 text-right font-mono text-[11px] font-semibold tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
               <span className="font-mono text-[11px] text-muted-foreground">px</span>
             </div>
@@ -1049,7 +1719,8 @@ export default function App() {
           />
         </div>
       </div>
-    ) : null;
+    );
+  };
 
   const renderSkinInspector = () => (
     <div className="space-y-3.5">
@@ -1104,6 +1775,24 @@ export default function App() {
     </div>
   );
 
+  const activeSlideTimelineIndex = selectedSlideId
+    ? timelineItems.findIndex(
+        (it) => it.kind === "slide" && it.slideId === selectedSlideId,
+      )
+    : -1;
+
+  const activeSlideBgmKind = activeSlide
+    ? resolveSlideBgmKind(activeSlide, activeSlideTimelineIndex, timelineItems.length)
+    : "opening";
+
+  const activeSlideAutoBgmKind = activeSlide
+    ? resolveSlideBgmKind(
+        { ...activeSlide, bgm: "auto" },
+        activeSlideTimelineIndex,
+        timelineItems.length,
+      )
+    : "opening";
+
   const stageElement = (
     <StagePreview
       adapter={adapter}
@@ -1112,6 +1801,7 @@ export default function App() {
       orderIndex={activePlayback?.orderIndex ?? 1}
       totalVisible={playbackItems.length}
       previewSlide={activeSlidePreview}
+      slideBgmKind={activeSlideBgmKind}
       skinManifest={activeSkinManifest}
       skinAssets={activeSkinAssets}
       skinVersion={skinVersion}
@@ -1132,6 +1822,7 @@ export default function App() {
           <SlideEditorSection
             slideId={selectedSlideId}
             slide={activeSlide}
+            autoResolvedBgm={activeSlideAutoBgmKind}
             onUpdateSlide={handleUpdateSlide}
             onDeleteSlide={handleDeleteSlide}
           />
@@ -1264,31 +1955,47 @@ export default function App() {
   if (showExport) {
     return (
       <>
-        <ExportPage
-          adapter={adapter}
-          data={data}
-          customSkinZip={customSkinZip}
-          ghToken={ghToken}
-          ghUser={ghUser}
-          ghOAuthLoading={ghOAuthLoading}
-          cloudToken={cloudToken}
-          cloudAuthLoading={cloudAuthLoading}
-          uiTheme={uiTheme}
-          initialView={exportInitialView}
-          onToggleUiTheme={() => setUiTheme((t) => (t === "dark" ? "light" : "dark"))}
-          onSetGhAuth={(tok, user) => {
-            setGhToken(tok);
-            setGhUser(user);
-          }}
-          onSetCloudToken={(tok) => {
-            if (tok) localStorage.setItem(MSH_CLOUD_SESSION_KEY, tok);
-            else localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
-            setCloudToken(tok);
-          }}
-          onUpdateSettings={handleUpdateSettings}
-          onNotify={notify}
-          onBackToEditor={() => setShowExport(false)}
-        />
+        <Suspense
+          fallback={
+            <div className="flex h-dvh w-screen items-center justify-center bg-background text-xs text-muted-foreground">
+              正在加载导出页面...
+            </div>
+          }
+        >
+          <ExportPage
+            adapter={adapter}
+            data={data}
+            customSkinZip={customSkinZip}
+            ghToken={ghToken}
+            ghUser={ghUser}
+            ghOAuthLoading={ghOAuthLoading}
+            cloudToken={cloudToken}
+            cloudAuthLoading={cloudAuthLoading}
+            uiTheme={uiTheme}
+            initialView={exportInitialView}
+            onToggleUiTheme={() => setUiTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onSetGhAuth={(tok, user) => {
+              setGhToken(tok);
+              setGhUser(user);
+            }}
+            onSetCloudToken={(tok) => {
+              if (tok) {
+                localStorage.setItem(MSH_CLOUD_SESSION_KEY, tok);
+              } else {
+                localStorage.removeItem(MSH_CLOUD_SESSION_KEY);
+                setCloudUser(null);
+                setCloudSyncStatus("idle");
+                setCloudLastSyncedAt(null);
+                setCloudConflict(null);
+                cloudDraftVersionRef.current = undefined;
+              }
+              setCloudToken(tok);
+            }}
+            onUpdateSettings={handleUpdateSettings}
+            onNotify={notify}
+            onBackToEditor={() => setShowExport(false)}
+          />
+        </Suspense>
         <ToastBar toast={toast} onClose={() => setToast(null)} />
       </>
     );
@@ -1314,10 +2021,11 @@ export default function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5" data-testid="header-actions">
+        <div className="flex items-center gap-1 sm:gap-1.5" data-testid="header-actions">
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7 sm:h-8 sm:w-8"
             onClick={() => setUiTheme((t) => (t === "dark" ? "light" : "dark"))}
             title={uiTheme === "dark" ? "切换至清爽亮色模式" : "切换至炭黑专业模式"}
             data-testid="theme-toggle-btn"
@@ -1326,23 +2034,58 @@ export default function App() {
           </Button>
 
           <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setShowImport(true)}
-            data-testid="open-import-btn"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 sm:h-8 sm:w-8"
+            onClick={() => {
+              setShowImport(false);
+              setShowTour(true);
+            }}
+            title="使用引导"
+            aria-label="使用引导"
+            data-testid="tour-replay-btn"
           >
-            <Upload className="h-3.5 w-3.5" />
-            <span>导入成绩</span>
+            <HelpCircle className="h-4 w-4" />
           </Button>
+
+          {cloudUser ? (
+            <AccountMenu
+              user={cloudUser}
+              syncStatus={cloudSyncStatus}
+              lastSyncedAt={cloudLastSyncedAt}
+              onSyncLatestB50={handleSyncLatestB50}
+              onOpenImport={() => {
+                setIsOnboardingImport(false);
+                setShowImport(true);
+              }}
+              onLogout={() => void handleLogoutCloud()}
+            />
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2 sm:px-2.5 lg:w-[96px] justify-center"
+              onClick={() => {
+                setIsOnboardingImport(false);
+                setShowImport(true);
+              }}
+              data-testid="open-import-btn"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>导入数据</span>
+            </Button>
+          )}
 
           <Button
             variant="default"
             size="sm"
+            className="px-2 sm:px-2.5 lg:w-[96px] justify-center"
             onClick={() => {
               setExportInitialView("select");
               setShowExport(true);
             }}
             data-testid="open-export-btn"
+            data-tour="export-btn"
           >
             <Download className="h-3.5 w-3.5" />
             <span>导出视频</span>
@@ -1360,6 +2103,7 @@ export default function App() {
           {/* Left Unified Timeline */}
           <aside
             data-testid="desktop-left-pane"
+            data-tour="timeline"
             style={{ width: effectivePaneWidths.left }}
             className="shrink-0 bg-card flex flex-col min-h-0"
           >
@@ -1433,6 +2177,7 @@ export default function App() {
           {/* Right Inspector: Smooth Vertical NLE Waterfall (Section 1 Selection + Section 2 Skin) */}
           <aside
             data-testid="desktop-right-pane"
+            data-tour="inspector"
             style={{ width: effectivePaneWidths.right }}
             className="shrink-0 bg-card flex flex-col min-h-0"
           >
@@ -1444,7 +2189,7 @@ export default function App() {
           {/* Scrollable Middle Region: Live 16:9 Stage + Full Vertical Properties Waterfall */}
           <div className="flex-1 min-h-0 overflow-y-auto bg-card">
             {stageElement}
-            {inspectorWaterfall}
+            <div data-tour="mobile-inspector">{inspectorWaterfall}</div>
           </div>
 
           {/* Always-Visible Bottom Carousel Dock + Slide-up Full Timeline Drawer */}
@@ -1464,31 +2209,88 @@ export default function App() {
         </div>
       )}
 
+      {cloudConflict && (
+        <div
+          data-testid="cloud-conflict-banner"
+          className={`fixed left-1/2 z-[65] flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-card px-3.5 py-2.5 text-xs shadow-2xl max-w-[calc(100vw-24px)] ${
+            isMobile ? "bottom-20" : "bottom-5"
+          }`}
+        >
+          <div className="flex items-center gap-1.5 font-medium text-foreground">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+            <span>检测到其他设备更新了云端草稿</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              className="h-7 px-2.5 text-xs"
+              data-testid="conflict-reload-cloud-btn"
+              disabled={resolvingConflict}
+              onClick={handleResolveConflictLoadCloud}
+            >
+              加载云端最新
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="h-7 px-2.5 text-xs"
+              data-testid="conflict-overwrite-cloud-btn"
+              disabled={resolvingConflict}
+              onClick={() => void handleResolveConflictOverwriteCloud()}
+            >
+              {resolvingConflict ? "覆盖中..." : "用本地覆盖"}
+            </Button>
+          </div>
+        </div>
+      )}
+
       <ToastBar toast={toast} onClose={() => setToast(null)} offsetForMobileDock={isMobile} />
 
       {showImport && (
-        <ImportModal
-          adapter={adapter}
-          onClose={() => setShowImport(false)}
-          onImported={(imported, label) => {
-            setData(imported);
-            setSelectedSlideId(null);
-            setSelectedKey("");
-            setSaveStatus(`已导入 (${label})`);
-            notify(`已导入成绩 (${label})`, "success");
-          }}
-        />
+        <Suspense fallback={null}>
+          <ImportModal
+            adapter={adapter}
+            isOnboarding={isOnboardingImport}
+            onUseSampleData={handleCloseImportModal}
+            onClose={handleCloseImportModal}
+            onImported={(imported, label) => {
+              setData(imported);
+              setSelectedSlideId(null);
+              setSelectedKey("");
+              setSaveStatus(`已导入 (${label})`);
+              notify(`已导入成绩 (${label})`, "success");
+              markOnboardingSeen();
+              scheduleTourIfNeeded(false);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {showTour && !showImport && (
+        <Suspense fallback={null}>
+          <OnboardingTour
+            open={showTour && !showImport}
+            onEnterStep={handleTourEnterStep}
+            onClose={handleCloseTour}
+          />
+        </Suspense>
       )}
 
       {showSequencePreview && (
-        <SequencePreviewModal
-          adapter={adapter}
-          data={data}
-          skinManifest={activeSkinManifest}
-          skinAssets={activeSkinAssets}
-          skinVersion={skinVersion}
-          onClose={() => setShowSequencePreview(false)}
-        />
+        <Suspense fallback={null}>
+          <SequencePreviewModal
+            adapter={adapter}
+            data={data}
+            skinManifest={activeSkinManifest}
+            skinAssets={activeSkinAssets}
+            skinVersion={skinVersion}
+            onEnsureSkinForView={ensureActiveSkinForView}
+            onClose={() => setShowSequencePreview(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,5 +1,5 @@
-import JSZip from "jszip";
-import type { ThemePresetId } from "@shared-types";
+import type JSZip from "jszip";
+import type { B50Entry, ThemePresetId } from "@shared-types";
 import {
   BUILTIN_SKIN_IDS,
   DEFAULT_SKIN_FONT_NUM,
@@ -17,61 +17,6 @@ export interface LoadedBrowserSkin {
   loadedFonts: string[];
   cleanup: () => void;
 }
-
-const MAIGEN_BADGE_CODES = [
-  "FC",
-  "FCP",
-  "AP",
-  "APP",
-  "FS",
-  "FSP",
-  "FDX",
-  "FDXP",
-  "SYNC",
-  "STD",
-  "DX",
-  "SSSP",
-  "SSS",
-  "SSP",
-  "SS",
-  "SP",
-  "S",
-  "AAA",
-  "AA",
-  "A",
-  "BBB",
-  "BB",
-  "B",
-  "C",
-  "D",
-] as const;
-
-const SCOREHUB_BADGE_CODES = [
-  "FC",
-  "FCP",
-  "AP",
-  "APP",
-  "FS",
-  "FSP",
-  "FDX",
-  "FDXP",
-  "STD",
-  "DX",
-  "SSSP",
-  "SSS",
-  "SSP",
-  "SS",
-  "SP",
-  "S",
-  "AAA",
-  "AA",
-  "A",
-  "BBB",
-  "BB",
-  "B",
-  "C",
-  "D",
-] as const;
 
 const RATING_BAR_KEYS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11"] as const;
 const LEVEL_TOKENS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "plus"] as const;
@@ -100,255 +45,544 @@ function loadImageFromBlob(blob: Blob): Promise<{ img: HTMLImageElement; url: st
   });
 }
 
-function loadImageFromUrl(url: string): Promise<HTMLImageElement | null> {
+function loadImageFromUrl(url: string, timeoutMs = 10_000): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
+    let settled = false;
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve(result);
+    };
+    const timer = globalThis.setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
     img.src = url;
   });
 }
 
-const builtinSkinCache = new Map<string, { manifest: SkinManifest; assets: SkinLoadedAssets }>();
-const builtinSkinInFlight = new Map<
-  string,
-  Promise<{ manifest: SkinManifest; assets: SkinLoadedAssets }>
->();
+async function runWithConcurrency(
+  tasks: Array<() => Promise<void>>,
+  concurrency = 6,
+): Promise<void> {
+  if (tasks.length === 0) return;
+  let cursor = 0;
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < tasks.length) {
+        const idx = cursor++;
+        await tasks[idx]();
+      }
+    }),
+  );
+}
 
-/**
- * Loads a built-in skin's `skin.json` and all declared PNG/JPG assets from
- * `${BASE_URL}skins/<skinId>/` (cached in memory per skinId, zero 404s).
- */
-export async function loadBuiltinSkinBundle(
-  rawSkinId: ThemePresetId | string,
-): Promise<{ manifest: SkinManifest; assets: SkinLoadedAssets }> {
-  const skinId = resolveBuiltinSkinId(rawSkinId);
-  const cached = builtinSkinCache.get(skinId);
-  if (cached) return cached;
+export interface SkinViewRequirement {
+  entry?: B50Entry | null;
+  needsIntroBg?: boolean;
+  userRating?: number;
+}
 
-  const existing = builtinSkinInFlight.get(skinId);
+function getRequiredDxStars(dxScore: number | null, dxScoreMax: number | null): number {
+  if (!dxScore || !dxScoreMax || dxScoreMax <= 0) return 0;
+  const ratio = dxScore / dxScoreMax;
+  if (ratio >= 0.97) return 5;
+  if (ratio >= 0.95) return 4;
+  if (ratio >= 0.93) return 3;
+  if (ratio >= 0.9) return 2;
+  if (ratio >= 0.85) return 1;
+  return 0;
+}
+
+function getRequiredDxStarTier(stars: number): string {
+  if (stars >= 5) return "5";
+  if (stars >= 3) return "3";
+  if (stars >= 1) return "1";
+  return "0";
+}
+
+function getRequiredRankBadgeCode(achievement: number): string {
+  if (achievement >= 1_005_000) return "SSSP";
+  if (achievement >= 1_000_000) return "SSS";
+  if (achievement >= 995_000) return "SSP";
+  if (achievement >= 990_000) return "SS";
+  if (achievement >= 980_000) return "SP";
+  if (achievement >= 970_000) return "S";
+  if (achievement >= 940_000) return "AAA";
+  if (achievement >= 900_000) return "AA";
+  if (achievement >= 800_000) return "A";
+  if (achievement >= 750_000) return "BBB";
+  if (achievement >= 700_000) return "BB";
+  if (achievement >= 600_000) return "B";
+  if (achievement >= 500_000) return "C";
+  return "D";
+}
+
+function getRequiredFcBadgeCode(fc: string | null): string | null {
+  switch (fc?.toLowerCase()) {
+    case "app":
+    case "ap+":
+      return "APP";
+    case "ap":
+      return "AP";
+    case "fcp":
+    case "fc+":
+      return "FCP";
+    case "fc":
+      return "FC";
+    default:
+      return null;
+  }
+}
+
+function getRequiredFsBadgeCode(fs: string | null, allowSync: boolean): string | null {
+  switch (fs?.toLowerCase()) {
+    case "fsdp":
+    case "fsd+":
+    case "fdxp":
+    case "fdx+":
+      return "FDXP";
+    case "fsd":
+    case "fdx":
+      return "FDX";
+    case "fsp":
+    case "fs+":
+      return "FSP";
+    case "fs":
+      return "FS";
+    case "sync":
+      return allowSync ? "SYNC" : null;
+    default:
+      return null;
+  }
+}
+
+function getRequiredRatingTierKey(rating: number): string {
+  if (rating < 1000) return "01";
+  if (rating < 2000) return "02";
+  if (rating < 4000) return "03";
+  if (rating < 7000) return "04";
+  if (rating < 10000) return "05";
+  if (rating < 12000) return "06";
+  if (rating < 13000) return "07";
+  if (rating < 14000) return "08";
+  if (rating < 14500) return "09";
+  if (rating < 15000) return "10";
+  return "11";
+}
+
+interface BuiltinSkinRuntime {
+  skinId: ThemePresetId;
+  basePrefix: string;
+  manifestPromise: Promise<SkinManifest>;
+  manifest: SkinManifest | null;
+  assets: SkinLoadedAssets;
+  attemptedKeys: Set<string>;
+  inFlightKeys: Map<string, Promise<boolean>>;
+}
+
+const builtinSkinRuntimes = new Map<string, BuiltinSkinRuntime>();
+
+function getOrCreateBuiltinSkinRuntime(skinId: ThemePresetId): BuiltinSkinRuntime {
+  const existing = builtinSkinRuntimes.get(skinId);
   if (existing) return existing;
 
-  const task = (async () => {
-    const basePrefix = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/${encodeURIComponent(skinId)}`;
-
+  const basePrefix = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/${encodeURIComponent(skinId)}`;
+  const runtime: BuiltinSkinRuntime = {
+    skinId,
+    basePrefix,
+    manifest: null,
+    assets: {},
+    attemptedKeys: new Set(),
+    inFlightKeys: new Map(),
+    manifestPromise: Promise.resolve(getBuiltinSkinManifest(skinId)),
+  };
+  runtime.manifestPromise = (async () => {
     let manifest = getBuiltinSkinManifest(skinId);
     try {
-      const res = await fetch(`${basePrefix}/skin.json`);
-      if (res.ok) {
-        const raw = (await res.json()) as Partial<SkinManifest>;
-        manifest = normalizeSkinManifest(raw, skinId);
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(`${basePrefix}/skin.json`, { signal: controller.signal });
+        if (res.ok) {
+          const raw = (await res.json()) as Partial<SkinManifest>;
+          manifest = normalizeSkinManifest(raw, skinId);
+        }
+      } finally {
+        globalThis.clearTimeout(timer);
       }
     } catch {
       // fallback to embedded manifest
     }
-
-    const loadRel = async (relPath?: string): Promise<SkinDrawableImage | null> => {
-      if (!relPath) return null;
-      const clean = normalizeZipPath(relPath);
-      return loadImageFromUrl(`${basePrefix}/${clean}`);
-    };
-
-    const assets: SkinLoadedAssets = {};
-
-    const [
-      bgImage,
-      contentFrameImage,
-      introBgImage,
-      overlayImage,
-      cardBgImage,
-      commentBgImage,
-      jacketFrameImage,
-      stageBezelImage,
-    ] = await Promise.all([
-      loadRel(manifest.background.image),
-      loadRel(manifest.background.contentFrameImage),
-      loadRel(manifest.background.introBgImage),
-      loadRel(manifest.background.overlayImage),
-      loadRel(manifest.slots.scoreCard?.bgImage),
-      loadRel(manifest.slots.commentBox?.bgImage),
-      loadRel(manifest.slots.jacket?.frameImage),
-      loadRel(manifest.chartStage.bezelImage),
-    ]);
-
-    if (bgImage) assets.bgImage = bgImage;
-    if (contentFrameImage) assets.contentFrameImage = contentFrameImage;
-    if (introBgImage) assets.introBgImage = introBgImage;
-    if (overlayImage) assets.overlayImage = overlayImage;
-    if (cardBgImage) assets.cardBgImage = cardBgImage;
-    if (commentBgImage) assets.commentBgImage = commentBgImage;
-    if (jacketFrameImage) assets.jacketFrameImage = jacketFrameImage;
-    if (stageBezelImage) assets.stageBezelImage = stageBezelImage;
-
-    const parallelLoads: Array<Promise<void>> = [];
-
-    // 1. maigen-specific sprite sheets & per-difficulty cards
-    const maigen = manifest.maigenCard;
-    if (maigen?.cardBgByDifficulty) {
-      const map: Record<string, SkinDrawableImage> = {};
-      for (const [diffKey, relPath] of Object.entries(maigen.cardBgByDifficulty)) {
-        parallelLoads.push(
-          loadRel(relPath).then((img) => {
-            if (img) map[diffKey] = img;
-          }),
-        );
-      }
-      assets.cardBgByDifficulty = map;
-    }
-
-    if (maigen?.starImages) {
-      const map: Record<string, SkinDrawableImage> = {};
-      for (const [starKey, relPath] of Object.entries(maigen.starImages)) {
-        parallelLoads.push(
-          loadRel(relPath).then((img) => {
-            if (img) map[starKey] = img;
-          }),
-        );
-      }
-      assets.dxStars = map;
-    }
-
-    if (maigen?.achievementNumberDir) {
-      const dir = normalizeZipPath(maigen.achievementNumberDir).replace(/\/+$/, "");
-      const map: Record<string, SkinDrawableImage> = {};
-      for (let d = 0; d <= 9; d++) {
-        const key = String(d);
-        parallelLoads.push(
-          loadRel(`${dir}/${key}.png`).then((img) => {
-            if (img) map[key] = img;
-          }),
-        );
-      }
-      assets.achievementDigits = map;
-    }
-
-    if (maigen?.levelNumberDir) {
-      const dir = normalizeZipPath(maigen.levelNumberDir).replace(/\/+$/, "");
-      const map: Record<string, SkinDrawableImage> = {};
-      for (let diff = 0; diff <= 4; diff++) {
-        for (const tok of LEVEL_TOKENS) {
-          const key = `${diff}/${tok}`;
-          parallelLoads.push(
-            loadRel(`${dir}/${diff}/${tok}.png`).then((img) => {
-              if (img) map[key] = img;
-            }),
-          );
-        }
-      }
-      assets.levelDigits = map;
-    }
-
-    // 2. scorehub 1:1 nameplate & B50 card assets
-    const sh = manifest.scorehub;
-    if (sh) {
-      parallelLoads.push(
-        loadRel(sh.plateImage).then((img) => {
-          if (img) assets.plateImage = img;
-        }),
-        loadRel(sh.avatarPlaceholderImage).then((img) => {
-          if (img) assets.avatarPlaceholderImage = img;
-        }),
-        loadRel(sh.nameBgImage).then((img) => {
-          if (img) assets.nameBgImage = img;
-        }),
-        loadRel(sh.shougouImage).then((img) => {
-          if (img) assets.shougouImage = img;
-        }),
-        loadRel(sh.classRankImage).then((img) => {
-          if (img) assets.classRankImage = img;
-        }),
-        loadRel(sh.designBarImage).then((img) => {
-          if (img) assets.designBarImage = img;
-        }),
-        loadRel(sh.brandLogoImage).then((img) => {
-          if (img) assets.brandLogoImage = img;
-        }),
-      );
-
-      if (sh.cardBgByDifficulty) {
-        const map: Record<string, SkinDrawableImage> = assets.cardBgByDifficulty ?? {};
-        for (const [diffKey, relPath] of Object.entries(sh.cardBgByDifficulty)) {
-          parallelLoads.push(
-            loadRel(relPath).then((img) => {
-              if (img) map[diffKey] = img;
-            }),
-          );
-        }
-        assets.cardBgByDifficulty = map;
-      }
-
-      if (sh.ratingBarDir) {
-        const dir = normalizeZipPath(sh.ratingBarDir).replace(/\/+$/, "");
-        const map: Record<string, SkinDrawableImage> = {};
-        for (const k of RATING_BAR_KEYS) {
-          parallelLoads.push(
-            loadRel(`${dir}/${k}.png`).then((img) => {
-              if (img) map[k] = img;
-            }),
-          );
-        }
-        assets.ratingBars = map;
-      }
-
-      if (sh.ratingDigitDir) {
-        const dir = normalizeZipPath(sh.ratingDigitDir).replace(/\/+$/, "");
-        const map: Record<string, SkinDrawableImage> = {};
-        for (let d = 0; d <= 9; d++) {
-          const k = String(d);
-          parallelLoads.push(
-            loadRel(`${dir}/${k}.png`).then((img) => {
-              if (img) map[k] = img;
-            }),
-          );
-        }
-        assets.ratingDigits = map;
-      }
-
-      if (sh.dxStarDir) {
-        const dir = normalizeZipPath(sh.dxStarDir).replace(/\/+$/, "");
-        const map: Record<string, SkinDrawableImage> = assets.dxStars ?? {};
-        for (let s = 1; s <= 5; s++) {
-          const k = String(s);
-          parallelLoads.push(
-            loadRel(`${dir}/${k}.png`).then((img) => {
-              if (img) map[k] = img;
-            }),
-          );
-        }
-        assets.dxStars = map;
-      }
-    }
-
-    // 3. Badges (exact set per layoutPreset so zero 404s occur)
-    if (manifest.layoutPreset === "maigen" || manifest.layoutPreset === "scorehub") {
-      const badgeDir = normalizeZipPath(
-        manifest.slots.statusBadges?.imageDir || manifest.slots.rankBadge?.imageDir || "assets/badges/",
-      ).replace(/\/+$/, "");
-      const codes = manifest.layoutPreset === "scorehub" ? SCOREHUB_BADGE_CODES : MAIGEN_BADGE_CODES;
-      const badges: Record<string, SkinDrawableImage> = {};
-      for (const code of codes) {
-        parallelLoads.push(
-          loadRel(`${badgeDir}/${code}.png`).then((img) => {
-            if (img) badges[code] = img;
-          }),
-        );
-      }
-      assets.badges = badges;
-    }
-
-    if (parallelLoads.length > 0) {
-      await Promise.all(parallelLoads);
-    }
-
-    const result = { manifest, assets };
-    builtinSkinCache.set(skinId, result);
-    builtinSkinInFlight.delete(skinId);
-    return result;
+    runtime.manifest = manifest;
+    return manifest;
   })();
 
-  builtinSkinInFlight.set(skinId, task);
-  return task;
+  builtinSkinRuntimes.set(skinId, runtime);
+  return runtime;
+}
+
+function enqueueRuntimeAsset(
+  runtime: BuiltinSkinRuntime,
+  tasks: Array<() => Promise<boolean>>,
+  cacheKey: string,
+  relPath: string | undefined,
+  assign: (img: SkinDrawableImage) => void,
+): void {
+  if (!relPath) return;
+  if (runtime.attemptedKeys.has(cacheKey)) {
+    const pending = runtime.inFlightKeys.get(cacheKey);
+    if (pending) {
+      tasks.push(() => pending);
+    }
+    return;
+  }
+
+  runtime.attemptedKeys.add(cacheKey);
+  const clean = normalizeZipPath(relPath);
+  const url = `${runtime.basePrefix}/${clean}`;
+  tasks.push(() => {
+    const existingPending = runtime.inFlightKeys.get(cacheKey);
+    if (existingPending) return existingPending;
+    const p = loadImageFromUrl(url, 10_000)
+      .then((img) => {
+        if (img) {
+          assign(img);
+          return true;
+        }
+        return false;
+      })
+      .finally(() => {
+        runtime.inFlightKeys.delete(cacheKey);
+      });
+    runtime.inFlightKeys.set(cacheKey, p);
+    return p;
+  });
+}
+
+async function runAssetTasks(
+  tasks: Array<() => Promise<boolean>>,
+  concurrency = 6,
+): Promise<boolean> {
+  if (tasks.length === 0) return false;
+  let loadedAny = false;
+  await runWithConcurrency(
+    tasks.map((fn) => async () => {
+      const ok = await fn();
+      if (ok) loadedAny = true;
+    }),
+    concurrency,
+  );
+  return loadedAny;
+}
+
+function snapshotRuntime(
+  runtime: BuiltinSkinRuntime,
+  manifest: SkinManifest,
+): { manifest: SkinManifest; assets: SkinLoadedAssets } {
+  return { manifest, assets: { ...runtime.assets } };
+}
+
+/**
+ * Progressive, strictly on-demand built-in skin asset loader (`editor/public/skins/<skinId>/`):
+ * - Phase 1 (core fast-path): loads only `bgImage`, `contentFrameImage`, active difficulty card,
+ *   and optional `introBgImage` (only when viewing an OP/ED text slide) -> invokes `onUpdate`
+ *   immediately so the real skin paints in <1s even on slow mobile networks / GitHub Pages.
+ * - Phase 2 (active view sprites only): loads ONLY the `.webp` achievement digits, level digits,
+ *   DX star, and 2-4 badges needed by `req.entry` (cuts cold-start skin requests from ~102 to ~10-14!).
+ * Every asset is cached and deduplicated per-key with a 10s per-image timeout.
+ */
+export async function ensureBuiltinSkinAssetsForView(
+  rawSkinId: ThemePresetId | string,
+  req: SkinViewRequirement = {},
+  onUpdate?: (bundle: { manifest: SkinManifest; assets: SkinLoadedAssets }) => void,
+): Promise<{ manifest: SkinManifest; assets: SkinLoadedAssets }> {
+  const skinId = resolveBuiltinSkinId(rawSkinId);
+  const runtime = getOrCreateBuiltinSkinRuntime(skinId);
+  const manifest = await runtime.manifestPromise;
+  const assets = runtime.assets;
+  const maigen = manifest.maigenCard;
+  const sh = manifest.scorehub;
+
+  // Phase 1: Core backdrop, frame, active difficulty card, and introBg (only when viewing a slide)
+  const phase1Tasks: Array<() => Promise<boolean>> = [];
+
+  enqueueRuntimeAsset(runtime, phase1Tasks, "bgImage", manifest.background.image, (img) => {
+    assets.bgImage = img;
+  });
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "contentFrameImage",
+    manifest.background.contentFrameImage,
+    (img) => {
+      assets.contentFrameImage = img;
+    },
+  );
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "overlayImage",
+    manifest.background.overlayImage,
+    (img) => {
+      assets.overlayImage = img;
+    },
+  );
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "cardBgImage",
+    manifest.slots.scoreCard?.bgImage,
+    (img) => {
+      assets.cardBgImage = img;
+    },
+  );
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "commentBgImage",
+    manifest.slots.commentBox?.bgImage,
+    (img) => {
+      assets.commentBgImage = img;
+    },
+  );
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "jacketFrameImage",
+    manifest.slots.jacket?.frameImage,
+    (img) => {
+      assets.jacketFrameImage = img;
+    },
+  );
+  enqueueRuntimeAsset(
+    runtime,
+    phase1Tasks,
+    "stageBezelImage",
+    manifest.chartStage.bezelImage,
+    (img) => {
+      assets.stageBezelImage = img;
+    },
+  );
+
+  if (req.needsIntroBg) {
+    enqueueRuntimeAsset(
+      runtime,
+      phase1Tasks,
+      "introBgImage",
+      manifest.background.introBgImage,
+      (img) => {
+        assets.introBgImage = img;
+      },
+    );
+  }
+
+  if (sh) {
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:plate", sh.plateImage, (img) => {
+      assets.plateImage = img;
+    });
+    enqueueRuntimeAsset(
+      runtime,
+      phase1Tasks,
+      "sh:avatar",
+      sh.avatarPlaceholderImage,
+      (img) => {
+        assets.avatarPlaceholderImage = img;
+      },
+    );
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:nameBg", sh.nameBgImage, (img) => {
+      assets.nameBgImage = img;
+    });
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:shougou", sh.shougouImage, (img) => {
+      assets.shougouImage = img;
+    });
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:classRank", sh.classRankImage, (img) => {
+      assets.classRankImage = img;
+    });
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:designBar", sh.designBarImage, (img) => {
+      assets.designBarImage = img;
+    });
+    enqueueRuntimeAsset(runtime, phase1Tasks, "sh:brandLogo", sh.brandLogoImage, (img) => {
+      assets.brandLogoImage = img;
+    });
+  }
+
+  const entry = req.entry ?? null;
+  const diffKey = entry ? String(Math.max(0, Math.min(4, entry.chartIndex ?? 3))) : null;
+
+  if (diffKey !== null) {
+    const maigenCardRel = maigen?.cardBgByDifficulty?.[diffKey];
+    if (maigenCardRel) {
+      const map = (assets.cardBgByDifficulty ??= {});
+      enqueueRuntimeAsset(runtime, phase1Tasks, `card:${diffKey}`, maigenCardRel, (img) => {
+        map[diffKey] = img;
+      });
+    }
+    const shCardRel = sh?.cardBgByDifficulty?.[diffKey];
+    if (shCardRel) {
+      const map = (assets.cardBgByDifficulty ??= {});
+      enqueueRuntimeAsset(runtime, phase1Tasks, `shCard:${diffKey}`, shCardRel, (img) => {
+        map[diffKey] = img;
+      });
+    }
+  }
+
+  const phase1Changed = await runAssetTasks(phase1Tasks, 6);
+  if (phase1Changed) {
+    onUpdate?.(snapshotRuntime(runtime, manifest));
+  }
+
+  // Phase 2: Strictly on-demand `.webp` sprites for the active clip only
+  const phase2Tasks: Array<() => Promise<boolean>> = [];
+
+  if (entry && diffKey !== null) {
+    // 2a. Only unique achievement digits used by this clip
+    if (maigen?.achievementNumberDir) {
+      const dir = normalizeZipPath(maigen.achievementNumberDir).replace(/\/+$/, "");
+      const map = (assets.achievementDigits ??= {});
+      const achStr = (entry.achievement / 10000).toFixed(4);
+      const uniqueDigits = new Set(Array.from(achStr).filter((ch) => ch >= "0" && ch <= "9"));
+      for (const d of uniqueDigits) {
+        enqueueRuntimeAsset(runtime, phase2Tasks, `ach:${d}`, `${dir}/${d}.webp`, (img) => {
+          map[d] = img;
+        });
+      }
+    }
+
+    // 2b. Only the 2-4 level digits used by this clip's difficulty + constant
+    if (maigen?.levelNumberDir) {
+      const dir = normalizeZipPath(maigen.levelNumberDir).replace(/\/+$/, "");
+      const map = (assets.levelDigits ??= {});
+      const dsStr = Number.isFinite(entry.detailLevel) ? entry.detailLevel.toFixed(1) : "0.0";
+      const [dsInt, dsDec = "0"] = dsStr.split(".");
+      const tokens = new Set<string>([dsDec]);
+      for (const ch of dsInt) {
+        if (ch >= "0" && ch <= "9") tokens.add(ch);
+      }
+      if (Number(dsDec) >= 6) tokens.add("plus");
+      for (const tok of tokens) {
+        const key = `${diffKey}/${tok}`;
+        enqueueRuntimeAsset(
+          runtime,
+          phase2Tasks,
+          `lv:${key}`,
+          `${dir}/${diffKey}/${tok}.webp`,
+          (img) => {
+            map[key] = img;
+          },
+        );
+      }
+    }
+
+    // 2c. Only the single DX star icon needed for this clip
+    const stars = getRequiredDxStars(entry.dxScore, entry.dxScoreMax);
+    if (maigen?.starImages) {
+      const tier = getRequiredDxStarTier(stars);
+      const rel = maigen.starImages[tier];
+      if (rel) {
+        const map = (assets.dxStars ??= {});
+        enqueueRuntimeAsset(runtime, phase2Tasks, `star:${tier}`, rel, (img) => {
+          map[tier] = img;
+        });
+      }
+    } else if (sh?.dxStarDir && stars >= 1) {
+      const dir = normalizeZipPath(sh.dxStarDir).replace(/\/+$/, "");
+      const k = String(stars);
+      const map = (assets.dxStars ??= {});
+      enqueueRuntimeAsset(runtime, phase2Tasks, `shStar:${k}`, `${dir}/${k}.webp`, (img) => {
+        map[k] = img;
+      });
+    }
+
+    // 2d. Only the 2-4 badges actually displayed on this clip
+    if (manifest.layoutPreset === "maigen" || manifest.layoutPreset === "scorehub") {
+      const badgeDir = normalizeZipPath(
+        manifest.slots.statusBadges?.imageDir ||
+          manifest.slots.rankBadge?.imageDir ||
+          "assets/badges/",
+      ).replace(/\/+$/, "");
+      const badges = (assets.badges ??= {});
+      const neededBadges = new Set<string>([
+        entry.type === "standard" ? "STD" : "DX",
+        getRequiredRankBadgeCode(entry.achievement),
+      ]);
+      const fcCode = getRequiredFcBadgeCode(entry.fc);
+      if (fcCode) neededBadges.add(fcCode);
+      const fsCode = getRequiredFsBadgeCode(entry.fs, manifest.layoutPreset !== "scorehub");
+      if (fsCode) neededBadges.add(fsCode);
+
+      for (const code of neededBadges) {
+        enqueueRuntimeAsset(
+          runtime,
+          phase2Tasks,
+          `badge:${code}`,
+          `${badgeDir}/${code}.webp`,
+          (img) => {
+            badges[code] = img;
+          },
+        );
+      }
+    }
+  }
+
+  if (sh && typeof req.userRating === "number" && Number.isFinite(req.userRating)) {
+    if (sh.ratingBarDir) {
+      const dir = normalizeZipPath(sh.ratingBarDir).replace(/\/+$/, "");
+      const tierKey = getRequiredRatingTierKey(req.userRating);
+      const map = (assets.ratingBars ??= {});
+      enqueueRuntimeAsset(
+        runtime,
+        phase2Tasks,
+        `ratingBar:${tierKey}`,
+        `${dir}/${tierKey}.webp`,
+        (img) => {
+          map[tierKey] = img;
+        },
+      );
+    }
+    if (sh.ratingDigitDir) {
+      const dir = normalizeZipPath(sh.ratingDigitDir).replace(/\/+$/, "");
+      const map = (assets.ratingDigits ??= {});
+      const uniqueDigits = new Set(
+        Array.from(String(Math.max(0, Math.round(req.userRating)))).filter(
+          (ch) => ch >= "0" && ch <= "9",
+        ),
+      );
+      for (const d of uniqueDigits) {
+        enqueueRuntimeAsset(
+          runtime,
+          phase2Tasks,
+          `ratingDigit:${d}`,
+          `${dir}/${d}.webp`,
+          (img) => {
+            map[d] = img;
+          },
+        );
+      }
+    }
+  }
+
+  const phase2Changed = await runAssetTasks(phase2Tasks, 6);
+  const finalSnapshot = snapshotRuntime(runtime, manifest);
+  if (phase2Changed) {
+    onUpdate?.(finalSnapshot);
+  }
+  return finalSnapshot;
+}
+
+/**
+ * Backwards-compatible wrapper that hydrates core assets for a built-in skin.
+ */
+export async function loadBuiltinSkinBundle(
+  rawSkinId: ThemePresetId | string,
+  onPartial?: (bundle: { manifest: SkinManifest; assets: SkinLoadedAssets }) => void,
+): Promise<{ manifest: SkinManifest; assets: SkinLoadedAssets }> {
+  return ensureBuiltinSkinAssetsForView(rawSkinId, {}, onPartial);
 }
 
 let fontCounter = 0;
@@ -363,6 +597,7 @@ export async function loadSkinZipFromBlob(
   blob: Blob,
   fileName: string,
 ): Promise<LoadedBrowserSkin> {
+  const { default: JSZip } = await import("jszip");
   const zip = await JSZip.loadAsync(blob);
 
   let rootPrefix = "";
@@ -452,6 +687,13 @@ export async function loadSkinZipFromBlob(
 
   const extraTasks: Array<Promise<void>> = [];
 
+  const loadOptionalImageAnyExt = async (baseNoExt: string): Promise<SkinDrawableImage | null> => {
+    return (
+      (await loadOptionalImage(`${baseNoExt}.webp`)) ??
+      (await loadOptionalImage(`${baseNoExt}.png`))
+    );
+  };
+
   // maigen sprites
   const maigen = manifest.maigenCard;
   if (maigen?.cardBgByDifficulty) {
@@ -482,7 +724,7 @@ export async function loadSkinZipFromBlob(
     for (let d = 0; d <= 9; d++) {
       const k = String(d);
       extraTasks.push(
-        loadOptionalImage(`${dir}/${k}.png`).then((img) => {
+        loadOptionalImageAnyExt(`${dir}/${k}`).then((img) => {
           if (img) map[k] = img;
         }),
       );
@@ -496,7 +738,7 @@ export async function loadSkinZipFromBlob(
       for (const tok of LEVEL_TOKENS) {
         const k = `${diff}/${tok}`;
         extraTasks.push(
-          loadOptionalImage(`${dir}/${diff}/${tok}.png`).then((img) => {
+          loadOptionalImageAnyExt(`${dir}/${diff}/${tok}`).then((img) => {
             if (img) map[k] = img;
           }),
         );
@@ -549,7 +791,7 @@ export async function loadSkinZipFromBlob(
       const map: Record<string, SkinDrawableImage> = {};
       for (const k of RATING_BAR_KEYS) {
         extraTasks.push(
-          loadOptionalImage(`${dir}/${k}.png`).then((img) => {
+          loadOptionalImageAnyExt(`${dir}/${k}`).then((img) => {
             if (img) map[k] = img;
           }),
         );
@@ -563,7 +805,7 @@ export async function loadSkinZipFromBlob(
       for (let d = 0; d <= 9; d++) {
         const k = String(d);
         extraTasks.push(
-          loadOptionalImage(`${dir}/${k}.png`).then((img) => {
+          loadOptionalImageAnyExt(`${dir}/${k}`).then((img) => {
             if (img) map[k] = img;
           }),
         );
@@ -577,7 +819,7 @@ export async function loadSkinZipFromBlob(
       for (let s = 1; s <= 5; s++) {
         const k = String(s);
         extraTasks.push(
-          loadOptionalImage(`${dir}/${k}.png`).then((img) => {
+          loadOptionalImageAnyExt(`${dir}/${k}`).then((img) => {
             if (img) map[k] = img;
           }),
         );
@@ -627,6 +869,28 @@ export async function loadSkinZipFromBlob(
   await Promise.all(extraTasks);
   if (Object.keys(badges).length > 0) {
     assets.badges = badges;
+  }
+
+  // Extract optional slideAudio tracks from custom .zip into ObjectURLs for live browser preview
+  if (manifest.slideAudio) {
+    const resolvedSlideAudio: { opening?: string; ending?: string } = {};
+    for (const slot of ["opening", "ending"] as const) {
+      const rel = manifest.slideAudio[slot];
+      const entry = findZipEntry(rel);
+      if (entry) {
+        try {
+          const audioBlob = await entry.async("blob");
+          const audioUrl = URL.createObjectURL(audioBlob);
+          objectUrls.push(audioUrl);
+          resolvedSlideAudio[slot] = audioUrl;
+          loadedAssetCount += 1;
+        } catch {
+          // ignore broken audio entry
+        }
+      }
+    }
+    manifest.slideAudio =
+      resolvedSlideAudio.opening || resolvedSlideAudio.ending ? resolvedSlideAudio : undefined;
   }
 
   // Register custom fonts via FontFace API
@@ -797,6 +1061,7 @@ async function createSampleJacketFramePng(): Promise<Blob> {
  * that users can edit and drag-and-drop directly back into the Studio for instant 60fps preview!
  */
 export async function generateSkinTemplateZip(_baseManifest?: SkinManifest): Promise<Blob> {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const templateManifest: SkinManifest = {
     schemaVersion: 1,

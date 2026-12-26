@@ -65,9 +65,10 @@ function applyCors(req: IncomingMessage, res: ServerResponse, allowWildcard = fa
     res.setHeader("Access-Control-Allow-Origin", "*");
   } else if (origin && ALLOWED_ORIGINS.has(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
   }
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-User-Token");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
@@ -738,6 +739,7 @@ async function handleRequest(
       readJsonBody,
       fetchWithTimeout,
       createHttpError: (status, message) => new HttpError(status, message),
+      publicBaseUrl: PUBLIC_BASE_URL,
     });
     if (handled) return;
   }
@@ -745,6 +747,7 @@ async function handleRequest(
   if (
     pathname === "/api/cloud/status" ||
     pathname === "/api/preview-audio/warm" ||
+    pathname === "/api/draft" ||
     pathname.startsWith("/api/cloud-jobs") ||
     pathname.startsWith("/api/internal/worker/")
   ) {
