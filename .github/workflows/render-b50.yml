@@ -75,6 +75,7 @@ permissions:
 env:
   TOTAL_SHARDS: 4
   SHARD_CONCURRENCY: 2
+  SHARD_FFMPEG_THREADS: 2
   B50_ASSET_BASE_URL: https://b50-assets.bakapiano-b50.workers.dev/maimai
 
 jobs:
@@ -123,12 +124,12 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 install -y -qq --no-install-recommends ffmpeg fonts-noto-cjk fonts-dejavu-core
       - name: Install dependencies
-        run: npm ci
+        run: npm ci && npm run build:cli
       - name: Render OP & ED slides
         env:
           B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
         run: |
-          npm run render:intro -- \
+          node dist-cli/render-intro-cli.cjs \
             --width "${{ needs.config.outputs.width }}" \
             --height "${{ needs.config.outputs.height }}" \
             --fps "${{ needs.config.outputs.fps }}"
@@ -158,15 +159,16 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 install -y -qq --no-install-recommends ffmpeg fonts-noto-cjk fonts-dejavu-core
       - name: Install dependencies
-        run: npm ci
+        run: npm ci && npm run build:cli
       - name: Render shard ${{ matrix.shard }}
         env:
           B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
         run: |
-          npm run render:shard -- \
+          node dist-cli/render-shard.cjs \
             --shard "${{ matrix.shard }}" \
             --total-shards "${{ env.TOTAL_SHARDS }}" \
             --concurrency "${{ env.SHARD_CONCURRENCY }}" \
+            --ffmpeg-threads "${{ env.SHARD_FFMPEG_THREADS }}" \
             --width "${{ needs.config.outputs.width }}" \
             --height "${{ needs.config.outputs.height }}" \
             --fps "${{ needs.config.outputs.fps }}" \
@@ -195,7 +197,7 @@ jobs:
             sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 install -y -qq --no-install-recommends ffmpeg
           fi
       - name: Install dependencies
-        run: npm ci
+        run: npm ci && npm run build:cli
       - name: Download all clip artifacts
         uses: actions/download-artifact@v4
         with:
@@ -206,7 +208,7 @@ jobs:
         env:
           B50_INPUT_URL: ${{ needs.config.outputs.b50_url }}
         run: |
-          npm run merge -- --clips-dir out/clips --output out/b50.mp4
+          node dist-cli/merge.cjs --clips-dir out/clips --output out/b50.mp4
           ls -lh out/b50.mp4
       - name: Upload final B50 artifact
         uses: actions/upload-artifact@v4

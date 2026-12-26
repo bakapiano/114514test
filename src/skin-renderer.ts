@@ -3241,6 +3241,179 @@ export function renderClipBackdrop(ctx: SkinCanvasContext, params: RenderClipBac
   return metrics;
 }
 
+export interface DynamicStageRoi {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ProgressBarSpec {
+  enabled: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bgColor: string;
+  color: string;
+}
+
+/**
+ * Computes the tight, even-aligned output-pixel bounding box enclosing all per-frame dynamic
+ * stage regions (circular chart stage, stage ring, optional bezel image, and 8-button CAD LED bloom).
+ */
+export function computeDynamicStageRoi(
+  manifest: SkinManifest,
+  metrics: SkinStageMetrics,
+  assets?: SkinLoadedAssets,
+): DynamicStageRoi {
+  const stage = manifest.chartStage;
+  const ringPad = Math.ceil((stage.ringWidth ?? 3) + 4);
+  const bezelPad = isDrawableReady(assets?.stageBezelImage) ? (stage.bezelPadding ?? 24) + 2 : 0;
+  const stagePad = Math.max(ringPad, bezelPad);
+
+  let minBaseX = stage.x - stagePad;
+  let minBaseY = stage.y - stagePad;
+  let maxBaseX = stage.x + stage.size + stagePad;
+  let maxBaseY = stage.y + stage.size + stagePad;
+
+  // CAD 1:1 3D1 bezel + 8-button warm yellow LED outer bloom bounds
+  if (manifest.layoutPreset === "maigen" || manifest.layoutPreset === "scorehub") {
+    const cx = stage.x + stage.size / 2;
+    const cy = stage.y + stage.size / 2;
+    const screenR = stage.size / 2;
+    const ringOuterR = Math.round(screenR * 1.365);
+    const s = screenR / 106;
+    // Outermost LED bloom centers sit at ±22.5° / ±67.5° (cos(22.5°) = sin(67.5°) ≈ 0.92388)
+    const ledExtent = Math.ceil(0.9238795325 * (ringOuterR + 2 * s) + 34 * s);
+    minBaseX = Math.min(minBaseX, cx - ledExtent);
+    minBaseY = Math.min(minBaseY, cy - ledExtent);
+    maxBaseX = Math.max(maxBaseX, cx + ledExtent);
+    maxBaseY = Math.max(maxBaseY, cy + ledExtent);
+  }
+
+  const clampEvenFloor = (v: number, maxVal: number) =>
+    Math.max(0, Math.min(maxVal, Math.floor(v) & ~1));
+  const clampEvenCeil = (v: number, maxVal: number) =>
+    Math.max(0, Math.min(maxVal, (Math.ceil(v) + 1) & ~1));
+
+  const x = clampEvenFloor(minBaseX * metrics.scaleX, metrics.width);
+  const y = clampEvenFloor(minBaseY * metrics.scaleY, metrics.height);
+  const right = clampEvenCeil(maxBaseX * metrics.scaleX, metrics.width);
+  const bottom = clampEvenCeil(maxBaseY * metrics.scaleY, metrics.height);
+
+  return {
+    x,
+    y,
+    width: Math.max(2, right - x),
+    height: Math.max(2, bottom - y),
+  };
+}
+
+/**
+ * Resolves exact output-pixel geometry and colors of the clip progress bar (matching `renderClipForeground`).
+ */
+export function resolveProgressBarSpec(
+  manifest: SkinManifest,
+  metrics: SkinStageMetrics,
+  theme?: B50ThemeConfig,
+): ProgressBarSpec {
+  const t = { ...DEFAULT_THEME, ...(theme ?? {}) };
+  const pbSlot = { ...DEFAULT_SLOTS.progressBar, ...(manifest.slots.progressBar ?? {}) };
+  const enabled = t.showProgressBar !== false && pbSlot.visible !== false;
+  const baseW = metrics.baseWidth;
+  const baseH = metrics.baseHeight;
+  const barHBase = Math.max(4, pbSlot.height ?? 6);
+  const barXBase = pbSlot.x ?? 0;
+  const barWBase = pbSlot.width ?? baseW;
+  const barYBase = pbSlot.y ?? baseH - barHBase;
+
+  return {
+    enabled,
+    x: Math.round(barXBase * metrics.scaleX),
+    y: Math.round(barYBase * metrics.scaleY),
+    width: Math.max(1, Math.round(barWBase * metrics.scaleX)),
+    height: Math.max(2, Math.round(barHBase * metrics.scaleY)),
+    bgColor: pbSlot.bgColor || "rgba(255, 255, 255, 0.12)",
+    color: pbSlot.color || metrics.accentColor,
+  };
+}
+
+export interface RenderStaticClipForegroundParams {
+  manifest: SkinManifest;
+  assets?: SkinLoadedAssets;
+  width: number;
+  height: number;
+  section?: "b15" | "b35";
+  theme?: B50ThemeConfig;
+  drawStageRing?: boolean;
+}
+
+/**
+ * Draws ONLY the static foreground overlays (stage ring, `stage_bezel.png`, `frame_overlay.png`)
+ * without the animated progress bar, so offline renderers can pre-bake them ONCE per clip.
+ * Returns `true` if anything was drawn.
+ */
+export function renderStaticClipForeground(
+  ctx: SkinCanvasContext,
+  params: RenderStaticClipForegroundParams,
+): boolean {
+  const { manifest, assets, width, height, section = "b15", theme, drawStageRing = true } = params;
+  const t = { ...DEFAULT_THEME, ...(theme ?? {}) };
+  const metrics = getSkinStageMetrics(manifest, width, height, section, t);
+  const baseW = metrics.baseWidth;
+  const baseH = metrics.baseHeight;
+  const stage = manifest.chartStage;
+
+  const ringWidth = stage.ringWidth ?? 3;
+  const hasRing = drawStageRing && ringWidth > 0;
+  const hasBezel = isDrawableReady(assets?.stageBezelImage);
+  const hasOverlay = isDrawableReady(assets?.overlayImage);
+  if (!hasRing && !hasBezel && !hasOverlay) return false;
+
+  ctx.save();
+  ctx.scale(metrics.scaleX, metrics.scaleY);
+
+  if (hasRing) {
+    const cx = stage.x + stage.size / 2;
+    const cy = stage.y + stage.size / 2;
+    const clipR = stage.size * 0.495;
+    ctx.save();
+    ctx.beginPath();
+    if (stage.clipCircle !== false) {
+      ctx.arc(cx, cy, clipR, 0, Math.PI * 2);
+    } else {
+      ctx.rect(stage.x, stage.y, stage.size, stage.size);
+    }
+    ctx.lineWidth = ringWidth;
+    ctx.strokeStyle = metrics.stageRingColor;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (hasBezel && assets?.stageBezelImage) {
+    const pad = stage.bezelPadding ?? 24;
+    ctx.save();
+    ctx.drawImage(
+      assets.stageBezelImage,
+      stage.x - pad,
+      stage.y - pad,
+      stage.size + pad * 2,
+      stage.size + pad * 2,
+    );
+    ctx.restore();
+  }
+
+  if (hasOverlay && assets?.overlayImage) {
+    ctx.save();
+    ctx.drawImage(assets.overlayImage, 0, 0, baseW, baseH);
+    ctx.restore();
+  }
+
+  ctx.restore();
+  return true;
+}
+
 export interface RenderClipForegroundParams {
   manifest: SkinManifest;
   assets?: SkinLoadedAssets;
@@ -3354,9 +3527,63 @@ function mapMirroredButton(btn: number, mirrorMode: MirrorModeOption): number {
   }
 }
 
+interface PreparedLedNote {
+  position: number;
+  timingMs: number;
+  durMs: number;
+  isHold: boolean;
+  endMs: number;
+  prefixMaxEndMs: number;
+}
+
+const preparedLedNotesCache = new WeakMap<readonly LedChartNoteLike[], PreparedLedNote[]>();
+
+function getPreparedLedNotes(notes: readonly LedChartNoteLike[]): PreparedLedNote[] {
+  const cached = preparedLedNotesCache.get(notes);
+  if (cached) return cached;
+
+  const list: PreparedLedNote[] = [];
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
+    if (typeof note.position !== "number" || note.position < 1 || note.position > 8) continue;
+    const type = note.type;
+    if (type === "hold-end" || type === "hold-end-simultaneous") continue;
+    if (type === "slide" && note.isHeadless) continue;
+
+    const isHold = type === "hold-start" || type === "hold-start-simultaneous";
+    const durMs = isHold
+      ? typeof note.durationMs === "number" && note.durationMs > 0
+        ? note.durationMs
+        : note.duration && note.bpm && note.bpm > 0
+          ? (60000 * note.duration) / note.bpm
+          : 0
+      : 0;
+    const endMs = isHold ? note.timingMs + durMs + 160 : note.timingMs + 200;
+    list.push({
+      position: note.position,
+      timingMs: note.timingMs,
+      durMs,
+      isHold,
+      endMs,
+      prefixMaxEndMs: endMs,
+    });
+  }
+
+  list.sort((a, b) => a.timingMs - b.timingMs);
+  let maxEnd = -Infinity;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].endMs > maxEnd) maxEnd = list[i].endMs;
+    list[i].prefixMaxEndMs = maxEnd;
+  }
+
+  preparedLedNotesCache.set(notes, list);
+  return list;
+}
+
 /**
  * Computes real-time 8-button LED hit intensities (`[0..1]` for buttons 1..8, index 0..7)
  * synchronized to `currentTimingMs` and honoring `mirrorMode` identically to `MainRenderer`.
+ * Uses a WeakMap-cached prefix-max time index for O(log N) lookup per frame.
  */
 export function computeActiveButtonLeds(
   chart: LedChartLike | null | undefined,
@@ -3368,28 +3595,40 @@ export function computeActiveButtonLeds(
     return leds;
   }
 
-  for (let i = 0; i < chart.notes.length; i++) {
-    const note = chart.notes[i];
-    if (typeof note.position !== "number" || note.position < 1 || note.position > 8) continue;
-    const type = note.type;
-    if (type === "hold-end" || type === "hold-end-simultaneous") continue;
-    if (type === "slide" && note.isHeadless) continue;
+  const list = getPreparedLedNotes(chart.notes);
+  if (list.length === 0) return leds;
 
+  // Binary search upper bound: first index where timingMs > currentTimingMs
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].timingMs <= currentTimingMs) lo = mid + 1;
+    else hi = mid;
+  }
+  const end = lo;
+
+  // Binary search lower bound: first index where prefixMaxEndMs >= currentTimingMs
+  lo = 0;
+  hi = end;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].prefixMaxEndMs < currentTimingMs) lo = mid + 1;
+    else hi = mid;
+  }
+
+  for (let i = lo; i < end; i++) {
+    const note = list[i];
+    if (note.endMs < currentTimingMs) continue;
     const dt = currentTimingMs - note.timingMs;
     if (dt < 0) continue;
 
     let intensity = 0;
-    if (type === "hold-start" || type === "hold-start-simultaneous") {
-      const durMs =
-        typeof note.durationMs === "number" && note.durationMs > 0
-          ? note.durationMs
-          : note.duration && note.bpm && note.bpm > 0
-            ? (60000 * note.duration) / note.bpm
-            : 0;
-      if (dt <= durMs) {
+    if (note.isHold) {
+      if (dt <= note.durMs) {
         intensity = 0.92 + 0.08 * Math.sin(dt * 0.025);
-      } else if (dt < durMs + 160) {
-        intensity = 0.92 * Math.pow(1 - (dt - durMs) / 160, 1.8);
+      } else if (dt < note.durMs + 160) {
+        intensity = 0.92 * Math.pow(1 - (dt - note.durMs) / 160, 1.8);
       }
     } else if (dt < 200) {
       intensity = Math.pow(1 - dt / 200, 1.8);
@@ -3405,6 +3644,107 @@ export function computeActiveButtonLeds(
   }
 
   return leds;
+}
+
+export interface CabinetButtonBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes the tight output-pixel bounding box enclosing lane `0..7`'s 3D1 button pocket,
+ * contact shadow, and outer warm yellow LED bloom (used for pre-baked LED sprites & dirty-rect restore).
+ */
+export function getCabinetButtonBounds(
+  manifest: SkinManifest,
+  metrics: { width: number; height: number; scaleX?: number; scaleY?: number },
+  lane: number,
+): CabinetButtonBounds {
+  const baseW = manifest.baseWidth || 1920;
+  const baseH = manifest.baseHeight || 1080;
+  const sx = metrics.scaleX ?? metrics.width / baseW;
+  const sy = metrics.scaleY ?? metrics.height / baseH;
+
+  const stage = manifest.chartStage;
+  const cx = stage.x + stage.size / 2;
+  const cy = stage.y + stage.size / 2;
+  const screenR = stage.size / 2;
+  const ringOuterR = Math.round(screenR * 1.365);
+  const s = screenR / 106;
+  const ang = ((-67.5 + lane * 45) * Math.PI) / 180;
+
+  const btnInnerR = screenR * 1.058;
+  const btnOuterR = ringOuterR - 3.2 * s;
+  const halfPocket = (9.8 * Math.PI) / 180;
+  const rInPad = btnInnerR - 6 * s;
+  const rOutPad = btnOuterR + 5 * s;
+  const shadowPad = 10 * s;
+
+  const outX = cx + Math.cos(ang) * (ringOuterR + 2 * s);
+  const outY = cy + Math.sin(ang) * (ringOuterR + 2 * s);
+  const bloomR = 34 * s + 2;
+
+  let minX = outX - bloomR;
+  let maxX = outX + bloomR;
+  let minY = outY - bloomR;
+  let maxY = outY + bloomR;
+
+  for (const a of [ang - halfPocket, ang, ang + halfPocket]) {
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    for (const r of [rInPad, rOutPad]) {
+      const px = cx + ca * r;
+      const py = cy + sa * r;
+      if (px - shadowPad < minX) minX = px - shadowPad;
+      if (px + shadowPad > maxX) maxX = px + shadowPad;
+      if (py - shadowPad < minY) minY = py - shadowPad;
+      if (py + shadowPad > maxY) maxY = py + shadowPad;
+    }
+  }
+
+  const x = Math.max(0, Math.min(metrics.width, Math.floor(minX * sx)));
+  const y = Math.max(0, Math.min(metrics.height, Math.floor(minY * sy)));
+  const right = Math.max(x + 2, Math.min(metrics.width, Math.ceil(maxX * sx)));
+  const bottom = Math.max(y + 2, Math.min(metrics.height, Math.ceil(maxY * sy)));
+
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/**
+ * Renders a single CAD 3D1 bezel button LED (`lane = 0..7`) at normalized `intensity` (`0..1`).
+ * Used both live and to pre-bake frozen `SkImage` LED sprites in offline workers.
+ */
+export function renderSingleCabinetButtonLed(
+  ctx: SkinCanvasContext,
+  metrics: { width: number; height: number; scaleX?: number; scaleY?: number },
+  skin: SkinManifest | LoadedSkin,
+  lane: number,
+  intensity: number,
+): void {
+  if (intensity <= 0.005 || lane < 0 || lane > 7) return;
+  const manifest: SkinManifest = "manifest" in skin ? skin.manifest : skin;
+  if (manifest.layoutPreset !== "maigen" && manifest.layoutPreset !== "scorehub") return;
+
+  const baseW = manifest.baseWidth || 1920;
+  const baseH = manifest.baseHeight || 1080;
+  const sx = metrics.scaleX ?? metrics.width / baseW;
+  const sy = metrics.scaleY ?? metrics.height / baseH;
+
+  const stage = manifest.chartStage;
+  const cx = stage.x + stage.size / 2;
+  const cy = stage.y + stage.size / 2;
+  const screenR = stage.size / 2;
+  const ringOuterR = Math.round(screenR * 1.365);
+
+  const k = Math.min(1, intensity);
+  const press = Math.min(1, k * 1.15);
+
+  ctx.save();
+  ctx.scale(sx, sy);
+  draw3D1CabinetButton(ctx, cx, cy, screenR, ringOuterR, lane, k, press);
+  ctx.restore();
 }
 
 /**

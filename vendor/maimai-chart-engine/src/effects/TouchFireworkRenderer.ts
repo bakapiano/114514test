@@ -1,4 +1,9 @@
-import { BaseRenderer, type RenderContext } from "../renderers/BaseRenderer";
+import {
+  BaseRenderer,
+  freezeCanvasForDraw,
+  type DrawableSprite,
+  type RenderContext,
+} from "../renderers/BaseRenderer";
 import type { TouchNote, TouchHoldStartNote } from "../types";
 
 const FIREWORK_DURATION_MS = 1333;
@@ -36,8 +41,8 @@ const FIREWORK_PETAL_COLORS = [
 
 /** Touch 烟花特效渲染器，负责楔形贴图烘焙、成长期矢量绘制与消散期擦除合成。 */
 export class TouchFireworkRenderer extends BaseRenderer {
-  // 烟花贴图缓存（峰值尺寸离屏 Canvas 与 ImageBitmap）
-  private fireworkWedgeSprite: HTMLCanvasElement | null = null;
+  // 烟花贴图缓存（峰值尺寸离屏 Canvas/Image 与 ImageBitmap）
+  private fireworkWedgeSprite: DrawableSprite | null = null;
   private fireworkWedgeBitmap: ImageBitmap | null = null;
   private fireworkSpriteBasis = "";
   // 烟花消散期 destination-out 擦除掩膜中间画布
@@ -49,7 +54,7 @@ export class TouchFireworkRenderer extends BaseRenderer {
   }
 
   /** 获取或烘焙全分辨率烟花楔形离屏贴图（radius 或 backingScale 变化时重建，异步生成 ImageBitmap）。 */
-  private getWedgeSprite(): HTMLCanvasElement {
+  private getWedgeSprite(): DrawableSprite {
     const backingScale = this.getBackingScale();
     const basis = `${this.context.radius}|${backingScale}`;
     if (this.fireworkWedgeSprite && this.fireworkSpriteBasis === basis) {
@@ -92,10 +97,15 @@ export class TouchFireworkRenderer extends BaseRenderer {
     this.fireworkSpriteBasis = basis;
     this.fireworkWedgeBitmap?.close();
     this.fireworkWedgeBitmap = null;
+    freezeCanvasForDraw(sprite, (img) => {
+      if (this.fireworkSpriteBasis === basis && this.fireworkWedgeSprite === sprite) {
+        this.fireworkWedgeSprite = img;
+      }
+    });
     if (typeof createImageBitmap === "function") {
       createImageBitmap(sprite)
         .then((bitmap) => {
-          if (this.fireworkSpriteBasis !== basis || this.fireworkWedgeSprite !== sprite) {
+          if (this.fireworkSpriteBasis !== basis) {
             bitmap.close();
             return;
           }
@@ -119,8 +129,8 @@ export class TouchFireworkRenderer extends BaseRenderer {
     return sprite;
   }
 
-  /** 获取烟花图像源（优先使用 ImageBitmap，未就绪回退离屏 Canvas）。 */
-  private getWedgeImage(): HTMLCanvasElement | ImageBitmap {
+  /** 获取烟花图像源（优先使用 ImageBitmap，未就绪回退离屏 Canvas/Image）。 */
+  private getWedgeImage(): DrawableSprite | ImageBitmap {
     const sprite = this.getWedgeSprite();
     return this.fireworkWedgeBitmap ?? sprite;
   }

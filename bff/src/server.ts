@@ -20,6 +20,7 @@ const EPHEMERAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const COVER_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 const LEASE_REAP_INTERVAL_MS = 15 * 1000; // 15 seconds
+const QUEUE_SSE_TICK_INTERVAL_MS = 10 * 1000; // 10 seconds periodic ETA refresh for queued SSE clients
 const BODY_READ_TIMEOUT_MS = 30_000; // explicit body read timeout (since server.requestTimeout = 0 for SSE)
 
 const MAX_JSON_SMALL_BYTES = 16 * 1024; // 16 KB
@@ -507,6 +508,19 @@ async function handleLxnsProxy(
   res.end(buf);
 }
 
+const COVER_CDN_BASE = "https://b50-cdn.bakapiano.com/maimai";
+const COVER_CDN_REFERER = "https://b50.bakapiano.com/";
+const COVER_CDN_COOLDOWN_MS = 60_000;
+let coverCdnUnhealthyUntil = 0;
+
+function isCoverCdnHealthy(): boolean {
+  return Date.now() >= coverCdnUnhealthyUntil;
+}
+
+function markCoverCdnFailed(): void {
+  coverCdnUnhealthyUntil = Date.now() + COVER_CDN_COOLDOWN_MS;
+}
+
 async function handleCoverProxy(
   req: IncomingMessage,
   res: ServerResponse,
@@ -537,25 +551,46 @@ async function handleCoverProxy(
 
   const numId = Number(musicId);
   const baseId = numId % 10000;
-  const candidates = [
-    `https://assets.lxns.net/maimai/jacket/${baseId}.png`,
-    `https://www.diving-fish.com/covers/${musicId.padStart(5, "0")}.png`,
-  ];
-  if (baseId !== numId) {
-    candidates.push(`https://www.diving-fish.com/covers/${String(baseId).padStart(5, "0")}.png`);
+  const candidates: Array<{ url: string; headers?: Record<string, string>; isPrimaryCdn?: boolean }> = [];
+  if (isCoverCdnHealthy()) {
+    candidates.push({
+      url: `${COVER_CDN_BASE}/jacket/${baseId}.png`,
+      headers: { Referer: COVER_CDN_REFERER },
+      isPrimaryCdn: true,
+    });
   }
+  candidates.push(
+    { url: `https://assets2.lxns.net/maimai/jacket/${baseId}.png` },
+    { url: `https://assets.lxns.net/maimai/jacket/${baseId}.png` },
+    { url: `https://www.diving-fish.com/covers/${musicId.padStart(5, "0")}.png` },
+  );
+  if (baseId !== numId) {
+    candidates.push({ url: `https://www.diving-fish.com/covers/${String(baseId).padStart(5, "0")}.png` });
+  }
+  candidates.push({ url: `https://api.maiscorehub.bakapiano.com/api/v1/covers/${musicId}` });
 
-  for (const candidateUrl of candidates) {
+  for (const candidate of candidates) {
     try {
       const upstream = await fetchWithTimeout(
-        candidateUrl,
+        candidate.url,
         {
           method: "GET",
-          headers: { "User-Agent": "maimai-b50-studio-bff/1.0" },
+          headers: {
+            "User-Agent": "maimai-b50-studio-bff/1.0",
+            ...(candidate.headers || {}),
+          },
         },
         8_000,
       );
-      if (!upstream.ok) continue;
+      if (!upstream.ok) {
+        if (
+          candidate.isPrimaryCdn &&
+          (upstream.status === 403 || upstream.status === 429 || upstream.status >= 500)
+        ) {
+          markCoverCdnFailed();
+        }
+        continue;
+      }
       const contentType = upstream.headers.get("content-type") || "image/png";
       if (!contentType.toLowerCase().startsWith("image/")) continue;
       const buf = Buffer.from(await upstream.arrayBuffer());
@@ -575,6 +610,9 @@ async function handleCoverProxy(
       res.end(req.method?.toUpperCase() === "HEAD" ? undefined : buf);
       return;
     } catch {
+      if (candidate.isPrimaryCdn) {
+        markCoverCdnFailed();
+      }
       // Try next fallback
     }
   }
@@ -750,6 +788,7 @@ async function main(): Promise<void> {
         cloudRouter.broadcastJob(row);
       }
       if (reaped.length > 0) {
+        cloudRouter.broadcastQueuedJobs();
         console.log(
           `[cloud-reaper] processed ${reaped.length} expired lease(s): ${reaped.map((r) => `${r.id}->${r.status}`).join(", ")}`,
         );
@@ -759,6 +798,15 @@ async function main(): Promise<void> {
     }
   }, LEASE_REAP_INTERVAL_MS);
   leaseReapTimer.unref();
+
+  const queueSseTimer = setInterval(() => {
+    try {
+      cloudRouter.broadcastQueuedJobs();
+    } catch (err) {
+      console.error("[cloud-sse-tick] error:", err);
+    }
+  }, QUEUE_SSE_TICK_INTERVAL_MS);
+  queueSseTimer.unref();
 
   const server = http.createServer((req, res) => {
     handleRequest(req, res, cloudDb, cloudRouter).catch((err: unknown) => {
@@ -791,6 +839,7 @@ async function main(): Promise<void> {
     console.log(`[b50-studio-bff] received ${signal}, shutting down...`);
     clearInterval(cleanupTimer);
     clearInterval(leaseReapTimer);
+    clearInterval(queueSseTimer);
     cloudRouter.closeAllSse();
     server.close(() => {
       try {

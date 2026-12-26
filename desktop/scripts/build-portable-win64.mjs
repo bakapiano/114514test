@@ -230,6 +230,7 @@ async function main() {
 
   // 7. Bundle CLI scripts via esbuild (keeping @napi-rs/canvas external)
   const cliEntries = [
+    { src: join(REPO_ROOT, "src", "render-clip-worker.ts"), out: join(RESOURCES_BIN, "render-worker.cjs") },
     { src: join(REPO_ROOT, "src", "render-clip-cli.ts"), out: join(RESOURCES_BIN, "render-clip-cli.cjs") },
     { src: join(REPO_ROOT, "src", "render-intro-cli.ts"), out: join(RESOURCES_BIN, "render-intro-cli.cjs") },
     { src: join(REPO_ROOT, "src", "merge.ts"), out: join(RESOURCES_BIN, "merge.cjs") },
@@ -252,8 +253,9 @@ async function main() {
     log(`  Built ${item.out} (${formatMiB(statSync(item.out).size)})`);
   }
 
-  // 8. Copy server.mjs
+  // 8. Copy server.mjs & render-pool.mjs
   cpSync(join(DESKTOP_DIR, "server.mjs"), join(RESOURCES_APP, "server.mjs"));
+  cpSync(join(REPO_ROOT, "scripts", "render-pool.mjs"), join(RESOURCES_APP, "render-pool.mjs"));
 
   // 9. Copy @napi-rs/canvas + @napi-rs/canvas-win32-x64-msvc native binding
   const rootNodeModules = join(REPO_ROOT, "node_modules");

@@ -1,4 +1,5 @@
 import type { B50Data } from "@shared-types";
+import { getPrimaryJacketUrl } from "./asset-urls";
 
 declare global {
   interface Window {
@@ -136,6 +137,9 @@ export interface CloudServiceStatus {
   egressAvailable: boolean;
   dailyLimit: number;
   maxDownloads: number;
+  estimatedQueueWaitSec?: number;
+  secPerSong1080p60?: number;
+  fixedOverheadSec?: number;
   userQuota?: CloudUserQuota | null;
 }
 
@@ -156,6 +160,11 @@ export interface CloudJobView {
   percent: number;
   currentTask: string | null;
   queuePosition: number | null;
+  aheadCount: number;
+  estimatedWaitSec: number | null;
+  estimatedRenderSec: number | null;
+  estimatedTotalSec: number | null;
+  songCount: number;
   resolution: string;
   fps: number;
   outputFilename: string | null;
@@ -234,6 +243,11 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+function toNullableFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return null;
+}
+
 function normalizeCloudJob(raw: Record<string, unknown>): CloudJobView {
   const completedSteps = Number(raw.completedSteps ?? raw.completed_steps ?? 0) || 0;
   const totalSteps = Number(raw.totalSteps ?? raw.total_steps ?? 0) || 0;
@@ -255,6 +269,32 @@ function normalizeCloudJob(raw: Record<string, unknown>): CloudJobView {
       ? Math.max(0, raw.remainingDownloads)
       : Math.max(0, maxDownloads - downloadCount);
 
+  const queuePosition =
+    toNullableFiniteNumber(raw.queuePosition) ?? toNullableFiniteNumber(raw.queue_position);
+  const rawAhead =
+    toNullableFiniteNumber(raw.aheadCount) ?? toNullableFiniteNumber(raw.ahead_count);
+  const aheadCount =
+    rawAhead !== null
+      ? Math.max(0, Math.round(rawAhead))
+      : status === "queued" && queuePosition !== null
+        ? Math.max(0, Math.round(queuePosition) - 1)
+        : 0;
+  const estimatedWaitSec =
+    toNullableFiniteNumber(raw.estimatedWaitSec) ?? toNullableFiniteNumber(raw.estimated_wait_sec);
+  const estimatedRenderSec =
+    toNullableFiniteNumber(raw.estimatedRenderSec) ??
+    toNullableFiniteNumber(raw.estimated_render_sec);
+  const rawEstimatedTotal =
+    toNullableFiniteNumber(raw.estimatedTotalSec) ??
+    toNullableFiniteNumber(raw.estimated_total_sec);
+  const estimatedTotalSec =
+    rawEstimatedTotal !== null
+      ? rawEstimatedTotal
+      : !isCloudJobTerminal(status) && (estimatedWaitSec !== null || estimatedRenderSec !== null)
+        ? (estimatedWaitSec ?? 0) + (estimatedRenderSec ?? 0)
+        : null;
+  const songCount = Math.max(0, Math.round(Number(raw.songCount ?? raw.song_count ?? 0) || 0));
+
   return {
     id: String(raw.id ?? raw.jobId ?? ""),
     status,
@@ -263,12 +303,12 @@ function normalizeCloudJob(raw: Record<string, unknown>): CloudJobView {
     totalSteps,
     percent,
     currentTask: raw.currentTask != null ? String(raw.currentTask) : raw.current_task != null ? String(raw.current_task) : null,
-    queuePosition:
-      typeof raw.queuePosition === "number"
-        ? raw.queuePosition
-        : typeof raw.queue_position === "number"
-          ? raw.queue_position
-          : null,
+    queuePosition,
+    aheadCount,
+    estimatedWaitSec,
+    estimatedRenderSec,
+    estimatedTotalSec,
+    songCount,
     resolution: String(raw.resolution || "1080p"),
     fps: Number(raw.fps) || 60,
     outputFilename:
@@ -325,7 +365,7 @@ function createAdapter(config: {
     getCoverUrl(lxnsMusicId: number | string): string {
       const id = encodeURIComponent(String(lxnsMusicId));
       if (localBase) return `${localBase}/cover/${id}`;
-      return `${bffBase}/cover/${id}`;
+      return getPrimaryJacketUrl(lxnsMusicId);
     },
 
     getDivingFishEndpoint(): string {
@@ -431,6 +471,21 @@ function createAdapter(config: {
         egressAvailable: json.egressAvailable !== false,
         dailyLimit: Number(json.dailyLimit) || 3,
         maxDownloads: Number(json.maxDownloads) || 3,
+        estimatedQueueWaitSec:
+          toNullableFiniteNumber(
+            (json as Record<string, unknown>).estimatedQueueWaitSec ??
+              (json as Record<string, unknown>).estimated_queue_wait_sec,
+          ) ?? 0,
+        secPerSong1080p60:
+          toNullableFiniteNumber(
+            (json as Record<string, unknown>).secPerSong1080p60 ??
+              (json as Record<string, unknown>).sec_per_song_1080p60,
+          ) ?? 4.5,
+        fixedOverheadSec:
+          toNullableFiniteNumber(
+            (json as Record<string, unknown>).fixedOverheadSec ??
+              (json as Record<string, unknown>).fixed_overhead_sec,
+          ) ?? 12,
         userQuota: json.userQuota ?? null,
       };
     },

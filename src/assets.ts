@@ -2,24 +2,89 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { B50Entry } from "./types";
 
-const CACHE_DIR = join(process.cwd(), ".cache");
 const USER_AGENT = "maimai-b50-video-studio/1.0";
+const B50_CDN_HOST = "b50-cdn.bakapiano.com";
+const B50_CDN_REFERER = "https://b50.bakapiano.com/";
 
-const DEFAULT_CDN_BASE = "https://b50-cdn.bakapiano.com/maimai";
-const CLOUDFLARE_WORKER_BASE = "https://b50-assets.bakapiano-b50.workers.dev/maimai";
-const LXNS_ORIGIN_BASE = "https://assets2.lxns.net/maimai";
+export const DEFAULT_CDN_BASE = "https://b50-cdn.bakapiano.com/maimai";
+export const LXNS_ORIGIN_BASE = "https://assets2.lxns.net/maimai";
+const PRIMARY_COOLDOWN_MS = 60_000;
 
-function getAssetBases(): string[] {
-  const envBase = process.env.B50_ASSET_BASE_URL?.trim().replace(/\/+$/, "");
-  // Keep LXNS primary for CN CLI/Desktop until b50-cdn.bakapiano.com back-to-origin
-  // relay is active; GitHub Actions sets B50_ASSET_BASE_URL to the Cloudflare Worker URL.
-  const ordered = [
-    ...(envBase ? [envBase] : []),
-    LXNS_ORIGIN_BASE,
-    CLOUDFLARE_WORKER_BASE,
-    DEFAULT_CDN_BASE,
-  ];
+const primaryCooldownUntil = new Map<string, number>();
+
+function getCacheDir(): string {
+  const envDir = process.env.B50_CACHE_DIR?.trim();
+  return envDir || join(process.cwd(), ".cache");
+}
+
+function normalizeBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+/**
+ * Returns the configured primary asset base URL:
+ * - `process.env.B50_ASSET_BASE_URL` when set (e.g. GitHub Actions sets Cloudflare R2 Worker)
+ * - Otherwise `https://b50-cdn.bakapiano.com/maimai` (CN Desktop / CLI / Mac mini)
+ */
+export function getPrimaryAssetBase(): string {
+  const envBase = process.env.B50_ASSET_BASE_URL?.trim();
+  return envBase ? normalizeBaseUrl(envBase) : DEFAULT_CDN_BASE;
+}
+
+export function isPrimaryBaseHealthy(base = getPrimaryAssetBase()): boolean {
+  const until = primaryCooldownUntil.get(base) ?? 0;
+  return Date.now() >= until;
+}
+
+export function markPrimaryBaseFailed(base: string, reason?: string): void {
+  if (!base || base === LXNS_ORIGIN_BASE) return;
+  const alreadyCooling = !isPrimaryBaseHealthy(base);
+  primaryCooldownUntil.set(base, Date.now() + PRIMARY_COOLDOWN_MS);
+  if (!alreadyCooling) {
+    console.warn(
+      `[Assets] Primary base ${base} unavailable (${reason || "error"}); bypassing to ${LXNS_ORIGIN_BASE} for ${PRIMARY_COOLDOWN_MS / 1000}s.`,
+    );
+  }
+}
+
+export function resetAssetCircuitBreaker(): void {
+  primaryCooldownUntil.clear();
+}
+
+/**
+ * Ordered asset base chain:
+ * - If `B50_ASSET_BASE_URL` is set: `[envBase, LXNS_ORIGIN_BASE]`
+ * - Otherwise: `[DEFAULT_CDN_BASE, LXNS_ORIGIN_BASE]`
+ * When the primary base is in its 60s circuit-breaker cooldown, immediately bypasses to `LXNS_ORIGIN_BASE`.
+ */
+export function getAssetBases(): string[] {
+  const primary = getPrimaryAssetBase();
+  const ordered: string[] = [];
+  if (primary !== LXNS_ORIGIN_BASE && isPrimaryBaseHealthy(primary)) {
+    ordered.push(primary);
+  }
+  ordered.push(LXNS_ORIGIN_BASE);
   return Array.from(new Set(ordered));
+}
+
+function buildHeadersForUrl(url: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "User-Agent": USER_AGENT,
+  };
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  if (host === B50_CDN_HOST) {
+    headers["Referer"] = B50_CDN_REFERER;
+  }
+  const originKey = process.env.B50_ORIGIN_KEY?.trim();
+  if (originKey && host && !host.endsWith("lxns.net") && !host.endsWith("diving-fish.com")) {
+    headers["X-B50-Origin-Key"] = originKey;
+  }
+  return headers;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -31,27 +96,52 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-async function fetchBufferWithRetry(url: string, retries = 3, timeoutMs = 30_000): Promise<Buffer | null> {
+interface FetchAttemptResult {
+  buffer: Buffer | null;
+  /** True on timeout, network error, 403, 429, or 5xx (NEVER on 404). */
+  tripBreaker: boolean;
+  reason?: string;
+}
+
+async function fetchBufferWithRetry(
+  url: string,
+  retries = 3,
+  timeoutMs = 30_000,
+): Promise<FetchAttemptResult> {
+  const headers = buildHeadersForUrl(url);
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
       const res = await fetch(url, {
-        headers: { "User-Agent": USER_AGENT },
+        headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.status === 404 || res.status === 403) return null;
+      if (res.status === 404) {
+        return { buffer: null, tripBreaker: false, reason: "HTTP 404" };
+      }
+      if (res.status === 403 || res.status === 429) {
+        console.warn(`[Assets] Failed ${url}: HTTP ${res.status}`);
+        return { buffer: null, tripBreaker: true, reason: `HTTP ${res.status}` };
+      }
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const reason = `HTTP ${res.status}`;
+        if (attempt === retries - 1) {
+          console.warn(`[Assets] Failed ${url}: ${reason}`);
+          return { buffer: null, tripBreaker: res.status >= 500, reason };
+        }
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
       }
-      return Buffer.from(await res.arrayBuffer());
+      return { buffer: Buffer.from(await res.arrayBuffer()), tripBreaker: false };
     } catch (err) {
+      const message = (err as Error).message || String(err);
       if (attempt === retries - 1) {
-        console.warn(`[Assets] Failed ${url}: ${(err as Error).message}`);
-        return null;
+        console.warn(`[Assets] Failed ${url}: ${message}`);
+        return { buffer: null, tripBreaker: true, reason: message };
       }
+      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
     }
-    await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
   }
-  return null;
+  return { buffer: null, tripBreaker: true, reason: "exhausted retries" };
 }
 
 async function fetchFromAssetChain(
@@ -59,20 +149,29 @@ async function fetchFromAssetChain(
   minBytes: number,
   timeoutMs: number,
 ): Promise<Buffer | null> {
+  const primary = getPrimaryAssetBase();
   const bases = getAssetBases();
+  const cleanPath = relativePath.replace(/^\/+/, "");
+
   for (let i = 0; i < bases.length; i++) {
-    const url = `${bases[i]}/${relativePath.replace(/^\/+/, "")}`;
-    const retries = i === bases.length - 1 ? 3 : 2;
-    const buf = await fetchBufferWithRetry(url, retries, timeoutMs);
-    if (buf && buf.length >= minBytes) {
-      return buf;
+    const base = bases[i];
+    const isPrimary = base === primary && base !== LXNS_ORIGIN_BASE;
+    const url = `${base}/${cleanPath}`;
+    const retries = isPrimary ? 2 : 3;
+    const attemptTimeout = isPrimary ? Math.min(timeoutMs, 20_000) : timeoutMs;
+    const res = await fetchBufferWithRetry(url, retries, attemptTimeout);
+    if (res.buffer && res.buffer.length >= minBytes) {
+      return res.buffer;
+    }
+    if (isPrimary && res.tripBreaker) {
+      markPrimaryBaseFailed(base, res.reason);
     }
   }
   return null;
 }
 
 export async function fetchSimaiChart(chartId: number): Promise<string | null> {
-  const dir = join(CACHE_DIR, "charts");
+  const dir = join(getCacheDir(), "charts");
   await mkdir(dir, { recursive: true });
   const filePath = join(dir, `${chartId}.txt`);
   if (await exists(filePath)) {
@@ -86,7 +185,7 @@ export async function fetchSimaiChart(chartId: number): Promise<string | null> {
 }
 
 export async function fetchMusicAudio(musicId: number): Promise<string | null> {
-  const dir = join(CACHE_DIR, "music");
+  const dir = join(getCacheDir(), "music");
   await mkdir(dir, { recursive: true });
   const filePath = join(dir, `${musicId}.mp3`);
   if (await exists(filePath)) {
@@ -99,27 +198,34 @@ export async function fetchMusicAudio(musicId: number): Promise<string | null> {
 }
 
 export async function fetchCoverBuffer(entry: B50Entry): Promise<Buffer | null> {
-  const dir = join(CACHE_DIR, "covers");
+  const dir = join(getCacheDir(), "covers");
   await mkdir(dir, { recursive: true });
   const filePath = join(dir, `${entry.lxnsMusicId}.img`);
   if (await exists(filePath)) {
     return readFile(filePath);
   }
   const padded = entry.musicId.padStart(5, "0");
-  const baseUrls = getAssetBases()
-    .filter((b) => b !== LXNS_ORIGIN_BASE)
-    .map((b) => `${b}/jacket/${entry.lxnsMusicId}.png`);
-  const urls = [
-    ...baseUrls,
-    `https://assets.lxns.net/maimai/jacket/${entry.lxnsMusicId}.png`,
-    `https://www.diving-fish.com/covers/${padded}.png`,
-    `https://api.maiscorehub.bakapiano.com/api/v1/covers/${entry.musicId}`,
-  ];
-  for (const url of urls) {
-    const buf = await fetchBufferWithRetry(url, 2, 20_000);
-    if (buf && buf.length > 500) {
-      await writeFile(filePath, buf);
-      return buf;
+  const primary = getPrimaryAssetBase();
+  const candidates: Array<{ url: string; isPrimary: boolean }> = [];
+
+  if (primary !== LXNS_ORIGIN_BASE && isPrimaryBaseHealthy(primary)) {
+    candidates.push({ url: `${primary}/jacket/${entry.lxnsMusicId}.png`, isPrimary: true });
+  }
+  candidates.push(
+    { url: `${LXNS_ORIGIN_BASE}/jacket/${entry.lxnsMusicId}.png`, isPrimary: false },
+    { url: `https://assets.lxns.net/maimai/jacket/${entry.lxnsMusicId}.png`, isPrimary: false },
+    { url: `https://www.diving-fish.com/covers/${padded}.png`, isPrimary: false },
+    { url: `https://api.maiscorehub.bakapiano.com/api/v1/covers/${entry.musicId}`, isPrimary: false },
+  );
+
+  for (const { url, isPrimary } of candidates) {
+    const res = await fetchBufferWithRetry(url, isPrimary ? 2 : 2, isPrimary ? 15_000 : 20_000);
+    if (res.buffer && res.buffer.length > 500) {
+      await writeFile(filePath, res.buffer);
+      return res.buffer;
+    }
+    if (isPrimary && res.tripBreaker) {
+      markPrimaryBaseFailed(primary, res.reason);
     }
   }
   return null;

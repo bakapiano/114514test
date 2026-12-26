@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Offline maimai DX B50 video renderer powered by @lxns-network/maimai-chart-engine, @napi-rs/canvas, FFmpeg, and GitHub Actions.",
   "scripts": {
+    "build:cli": "node scripts/build-cli.mjs",
     "local": "node scripts/local-studio.mjs",
     "dev:local": "node scripts/local-dev.mjs",
     "render:clip": "tsx src/render-clip-cli.ts",

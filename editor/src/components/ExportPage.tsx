@@ -171,6 +171,24 @@ function formatBytesMb(bytes?: number | null): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
+function formatEtaDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem > 0 ? `${m} 分 ${rem} 秒` : `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm > 0 ? `${h} 小时 ${rm} 分` : `${h} 小时`;
+}
+
+function getPixelRateFactor(resolution: "1080p" | "720p", fps: number): number {
+  if (resolution === "720p") {
+    return fps <= 30 ? 0.3 : 0.52;
+  }
+  return fps <= 30 ? 0.55 : 1.0;
+}
+
 export interface CustomSkinZipHandle {
   name: string;
   blob: Blob;
@@ -275,6 +293,8 @@ export function ExportPage({
   const [cloudCancellingId, setCloudCancellingId] = useState<string | null>(null);
   const [cloudDownloadingId, setCloudDownloadingId] = useState<string | null>(null);
   const [cloudLoggingIn, setCloudLoggingIn] = useState(false);
+  const [cloudEtaSyncedAt, setCloudEtaSyncedAt] = useState<number>(() => Date.now());
+  const [cloudEtaElapsedSec, setCloudEtaElapsedSec] = useState<number>(0);
   const cloudSeqRef = useRef(0);
   const cloudFocusRefreshRef = useRef(0);
   const cloudSseUnsubRef = useRef<(() => void) | null>(null);
@@ -649,6 +669,8 @@ export function ExportPage({
         }
         if (Array.isArray(jobsRes)) {
           setCloudJobs(jobsRes);
+          setCloudEtaSyncedAt(Date.now());
+          setCloudEtaElapsedSec(0);
         }
       } catch (err) {
         if (opts?.notifyError) {
@@ -708,6 +730,19 @@ export function ExportPage({
 
   const activeCloudJobId = activeCloudJob?.id ?? null;
 
+  // Smooth 1s client-side countdown for active cloud job ETA (resynced on every SSE/fetch update)
+  useEffect(() => {
+    if (mode !== "cloud" || !activeCloudJobId) {
+      setCloudEtaElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      const nextElapsed = Math.max(0, Math.floor((Date.now() - cloudEtaSyncedAt) / 1000));
+      setCloudEtaElapsedSec((prev) => (prev === nextElapsed ? prev : nextElapsed));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [mode, activeCloudJobId, cloudEtaSyncedAt]);
+
   // Live SSE subscription for the active Cloud Render job (auto-recovers across reloads / devices)
   useEffect(() => {
     cloudSseUnsubRef.current?.();
@@ -721,6 +756,8 @@ export function ExportPage({
       cloudToken.trim(),
       activeCloudJobId,
       (updated) => {
+        setCloudEtaSyncedAt(Date.now());
+        setCloudEtaElapsedSec(0);
         setCloudJobs((prev) => {
           const exists = prev.some((j) => j.id === updated.id);
           return exists
@@ -799,6 +836,8 @@ export function ExportPage({
         fps: settings.fps <= 30 ? 30 : 60,
       });
       setCloudJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+      setCloudEtaSyncedAt(Date.now());
+      setCloudEtaElapsedSec(0);
       onNotify("已提交云端渲染任务", "success");
       void refreshCloudState(tok);
     } catch (err) {
@@ -1054,8 +1093,56 @@ export function ExportPage({
   const showLocalSpecsAndFooter = mode === "local" && isDesktop;
   const localStartDisabled =
     localBusy || (desktopStatus !== null && !desktopStatus.ffmpegAvailable);
-  const resLabel = settings.height <= 720 ? "720p" : "1080p";
+  const resLabel: "1080p" | "720p" = settings.height <= 720 ? "720p" : "1080p";
   const cleanRepoDisplay = repoName.trim() || "my-maimai-b50-video";
+
+  const visibleSongCount = useMemo(() => {
+    const all = [...(data.b35 ?? []), ...(data.b15 ?? [])];
+    return all.filter((e) => !e.hidden).length;
+  }, [data.b35, data.b15]);
+
+  const preSubmitCloudEta = useMemo(() => {
+    if (!cloudStatus || cloudStatus.onlineWorkers === 0 || !cloudStatus.egressAvailable) {
+      return null;
+    }
+    const factor = getPixelRateFactor(resLabel, settings.fps);
+    const secPerSong = cloudStatus.secPerSong1080p60 ?? 4.5;
+    const overhead = cloudStatus.fixedOverheadSec ?? 12;
+    const renderSec = Math.max(1, Math.round(visibleSongCount * secPerSong * factor + overhead));
+    const waitSec = Math.max(0, Math.round(cloudStatus.estimatedQueueWaitSec ?? 0));
+    return {
+      songCount: visibleSongCount,
+      waitSec,
+      renderSec,
+      totalSec: waitSec + renderSec,
+    };
+  }, [cloudStatus, resLabel, settings.fps, visibleSongCount]);
+
+  const activeCloudEta = useMemo(() => {
+    if (!activeCloudJob) return null;
+    const elapsedSec = cloudEtaElapsedSec;
+    if (activeCloudJob.status === "queued") {
+      const waitSec =
+        activeCloudJob.estimatedWaitSec != null
+          ? Math.max(0, Math.round(activeCloudJob.estimatedWaitSec) - elapsedSec)
+          : null;
+      const renderSec =
+        activeCloudJob.estimatedRenderSec != null
+          ? Math.max(0, Math.round(activeCloudJob.estimatedRenderSec))
+          : null;
+      const totalSec =
+        waitSec != null && renderSec != null
+          ? waitSec + renderSec
+          : activeCloudJob.estimatedTotalSec != null
+            ? Math.max(0, Math.round(activeCloudJob.estimatedTotalSec) - elapsedSec)
+            : null;
+      return { waitSec, renderSec, totalSec, remainingSec: null as number | null };
+    }
+    const baseRemaining = activeCloudJob.estimatedRenderSec ?? activeCloudJob.estimatedTotalSec;
+    const remainingSec =
+      baseRemaining != null ? Math.max(0, Math.round(baseRemaining) - elapsedSec) : null;
+    return { waitSec: 0, renderSec: remainingSec, totalSec: remainingSec, remainingSec };
+  }, [activeCloudJob, cloudEtaElapsedSec]);
 
   const ghSteps: Array<{
     num: GhStepNum;
@@ -2066,42 +2153,53 @@ export function ExportPage({
                     data-testid="cloud-node-status"
                     className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {cloudStatus === null ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
-                          <span className="truncate text-muted-foreground">
-                            正在检测云端渲染节点...
-                          </span>
-                        </>
-                      ) : cloudStatus.onlineWorkers === 0 ? (
-                        <>
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/60" />
-                          <span className="truncate text-muted-foreground">
-                            云端节点暂时离线，请使用本地渲染或 GitHub
-                          </span>
-                        </>
-                      ) : !cloudStatus.egressAvailable ? (
-                        <>
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-                          <span className="truncate text-amber-600 dark:text-amber-400">
-                            今日云端下载流量已达上限，请改用本地渲染或 GitHub
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                          <span className="truncate font-medium text-foreground">
-                            云端节点在线 (
-                            {cloudStatus.queuedCount > 0
-                              ? `排队 ${cloudStatus.queuedCount}`
-                              : (cloudStatus.busyWorkers ?? 0) > 0
-                                ? "渲染中"
-                                : "空闲"}
-                            )
-                          </span>
-                        </>
-                      )}
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        {cloudStatus === null ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+                            <span className="truncate text-muted-foreground">
+                              正在检测云端渲染节点...
+                            </span>
+                          </>
+                        ) : cloudStatus.onlineWorkers === 0 ? (
+                          <>
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/60" />
+                            <span className="truncate text-muted-foreground">
+                              云端节点暂时离线，请使用本地渲染或 GitHub
+                            </span>
+                          </>
+                        ) : !cloudStatus.egressAvailable ? (
+                          <>
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                            <span className="truncate text-amber-600 dark:text-amber-400">
+                              今日云端下载流量已达上限，请改用本地渲染或 GitHub
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                            <span className="truncate font-medium text-foreground">
+                              {cloudStatus.queuedCount > 0
+                                ? `云端节点在线（当前排队 ${cloudStatus.queuedCount} / ${cloudStatus.maxQueue}）`
+                                : (cloudStatus.busyWorkers ?? 0) > 0
+                                  ? `云端节点在线（渲染中，当前排队 0 / ${cloudStatus.maxQueue}）`
+                                  : "云端节点在线（空闲）"}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {cloudStatus &&
+                        cloudStatus.onlineWorkers > 0 &&
+                        cloudStatus.egressAvailable &&
+                        (cloudStatus.estimatedQueueWaitSec ?? 0) > 0 && (
+                          <div
+                            data-testid="cloud-status-wait-eta"
+                            className="pl-4 text-[11px] tabular-nums text-muted-foreground"
+                          >
+                            新任务预计等待约 {formatEtaDuration(cloudStatus.estimatedQueueWaitSec!)}
+                          </div>
+                        )}
                     </div>
                     <button
                       type="button"
@@ -2118,7 +2216,7 @@ export function ExportPage({
                     </button>
                   </div>
 
-                  {/* 3. Output Specs (Resolution & FPS ONLY) + Primary Start Render */}
+                  {/* 3. Output Specs (Resolution & FPS ONLY) + Pre-Submit ETA + Primary Start Render */}
                   {onUpdateSettings && (
                     <div
                       data-testid="export-render-specs"
@@ -2165,6 +2263,17 @@ export function ExportPage({
                     </div>
                   )}
 
+                  {preSubmitCloudEta && !activeCloudJob && (
+                    <div
+                      data-testid="cloud-presubmit-eta"
+                      className="text-[11px] leading-relaxed tabular-nums text-muted-foreground"
+                    >
+                      {preSubmitCloudEta.waitSec > 0
+                        ? `共 ${preSubmitCloudEta.songCount} 首，前方排队约 ${formatEtaDuration(preSubmitCloudEta.waitSec)}，预计总耗时约 ${formatEtaDuration(preSubmitCloudEta.totalSec)}`
+                        : `共 ${preSubmitCloudEta.songCount} 首，预计渲染约 ${formatEtaDuration(preSubmitCloudEta.renderSec)}`}
+                    </div>
+                  )}
+
                   <Button
                     variant="default"
                     data-testid="cloud-start-render-btn"
@@ -2208,11 +2317,7 @@ export function ExportPage({
                           <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500 animate-pulse" />
                           <span data-testid="cloud-active-job-phase" className="truncate">
                             {activeCloudJob.status === "queued"
-                              ? `排队中${
-                                  activeCloudJob.queuePosition && activeCloudJob.queuePosition > 0
-                                    ? ` (前方 ${Math.max(0, activeCloudJob.queuePosition - 1)} 个任务)`
-                                    : ""
-                                }`
+                              ? `排队第 ${activeCloudJob.queuePosition ?? 1} 位（前方 ${activeCloudJob.aheadCount} 个任务）`
                               : activeCloudJob.status === "uploading"
                                 ? "正在上传成品视频..."
                                 : formatCloudPhaseLabel(activeCloudJob.phase)}
@@ -2233,36 +2338,57 @@ export function ExportPage({
                         </button>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="truncate">
-                            {activeCloudJob.currentTask ||
-                              (activeCloudJob.status === "queued"
-                                ? "等待云端节点空闲接单..."
-                                : "正在处理...")}
+                      {activeCloudJob.status === "queued" ? (
+                        <div
+                          data-testid="cloud-active-job-eta"
+                          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] tabular-nums text-muted-foreground"
+                        >
+                          <span>
+                            {activeCloudEta?.waitSec != null
+                              ? `预计等待约 ${formatEtaDuration(activeCloudEta.waitSec)}`
+                              : "等待云端节点空闲接单..."}
                           </span>
-                          <span
-                            data-testid="cloud-active-job-percent"
-                            className="shrink-0 font-mono font-semibold tabular-nums text-foreground"
-                          >
-                            {activeCloudJob.totalSteps > 0
-                              ? `${activeCloudJob.completedSteps}/${activeCloudJob.totalSteps} (${activeCloudJob.percent}%)`
-                              : `${activeCloudJob.percent}%`}
-                          </span>
+                          {activeCloudEta?.totalSec != null && (
+                            <span className="font-medium text-foreground">
+                              预计总耗时约 {formatEtaDuration(activeCloudEta.totalSec)}
+                            </span>
+                          )}
                         </div>
-                        <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
-                          <div
-                            className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                            style={{
-                              width: `${
-                                activeCloudJob.status === "queued"
-                                  ? 6
-                                  : Math.max(4, Math.min(100, activeCloudJob.percent))
-                              }%`,
-                            }}
-                          />
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                            <span className="truncate">
+                              {activeCloudJob.currentTask || "正在处理..."}
+                            </span>
+                            <span
+                              data-testid="cloud-active-job-percent"
+                              className="shrink-0 font-mono font-semibold tabular-nums text-foreground"
+                            >
+                              {activeCloudJob.totalSteps > 0
+                                ? `${activeCloudJob.completedSteps}/${activeCloudJob.totalSteps} (${activeCloudJob.percent}%)`
+                                : `${activeCloudJob.percent}%`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
+                            <div
+                              className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                              style={{
+                                width: `${Math.max(4, Math.min(100, activeCloudJob.percent))}%`,
+                              }}
+                            />
+                          </div>
+                          {activeCloudEta?.remainingSec != null && (
+                            <div
+                              data-testid="cloud-active-job-eta"
+                              className="flex justify-end text-[11px] tabular-nums text-muted-foreground"
+                            >
+                              {activeCloudEta.remainingSec < 10
+                                ? "即将完成"
+                                : `预计剩余约 ${formatEtaDuration(activeCloudEta.remainingSec)}`}
+                            </div>
+                          )}
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
 

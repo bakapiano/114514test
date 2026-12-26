@@ -75,13 +75,31 @@ function normalizeIp(ip: string): string {
   return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
 }
 
-function estimateTotalSteps(b50: Record<string, unknown>): number {
+function countVisibleItems(arr: unknown): number {
+  if (!Array.isArray(arr)) return 0;
   let count = 0;
-  if (Array.isArray(b50.b35)) count += b50.b35.length;
-  if (Array.isArray(b50.b15)) count += b50.b15.length;
-  if (Array.isArray(b50.records) && count === 0) count += b50.records.length;
-  if (Array.isArray(b50.slides)) count += b50.slides.length;
-  return Math.max(1, count + 2); // + intro/merge steps
+  for (const item of arr) {
+    if (item && typeof item === "object" && (item as Record<string, unknown>).hidden === true) {
+      continue;
+    }
+    count++;
+  }
+  return count;
+}
+
+function countVisibleSongs(b50: Record<string, unknown>): number {
+  const b35 = countVisibleItems(b50.b35);
+  const b15 = countVisibleItems(b50.b15);
+  if (b35 + b15 > 0) return b35 + b15;
+  const records = countVisibleItems(b50.records);
+  if (records > 0) return records;
+  return 1;
+}
+
+function estimateTotalSteps(b50: Record<string, unknown>): number {
+  const songs = countVisibleSongs(b50);
+  const slides = countVisibleItems(b50.slides);
+  return Math.max(1, songs + slides + 2); // + intro/merge steps
 }
 
 function isTerminalStatus(status: CloudJobView["status"]): boolean {
@@ -122,6 +140,16 @@ export class CloudRouter {
         }
       } catch {
         this.removeSseClient(row.id, client);
+      }
+    }
+  }
+
+  broadcastQueuedJobs(): void {
+    if (this.sseClients.size === 0) return;
+    const queued = this.deps.db.listQueuedJobs();
+    for (const row of queued) {
+      if (this.sseClients.has(row.id)) {
+        this.broadcastJob(row);
       }
     }
   }
@@ -213,6 +241,7 @@ export class CloudRouter {
       const { onlineWorkers, busyWorkers } = this.deps.db.getOnlineWorkerStats();
       const queuedCount = this.deps.db.getQueuedCount();
       const egress = this.deps.db.getEgressUsage();
+      const etaSummary = this.deps.db.getQueueEtaSummary();
       const session = authenticateCloudSession(req, this.deps.db);
       const userQuota = session ? this.deps.db.getUserQuota(session.user_sub) : null;
 
@@ -225,6 +254,9 @@ export class CloudRouter {
         egressAvailable: egress.egressAvailable,
         dailyLimit: this.deps.db.dailyRenderLimitPerUser,
         maxDownloads: this.deps.db.maxDownloadsPerVideo,
+        estimatedQueueWaitSec: etaSummary.estimatedQueueWaitSec,
+        secPerSong1080p60: etaSummary.secPerSong1080p60,
+        fixedOverheadSec: etaSummary.fixedOverheadSec,
         userQuota,
       });
       return true;
@@ -300,6 +332,7 @@ export class CloudRouter {
           resolution,
           fps,
           totalSteps: estimateTotalSteps(b50Obj),
+          songCount: countVisibleSongs(b50Obj),
           snapshotPath,
           skinZipPath,
           outputFilename,
@@ -408,6 +441,9 @@ export class CloudRouter {
           this.cleanupJobInputFiles(updated).catch(() => {});
         }
         this.broadcastJob(updated);
+        if (updated.status === "cancelled") {
+          this.broadcastQueuedJobs();
+        }
         this.deps.sendJson(req, res, 200, {
           ok: true,
           job: this.deps.db.toJobView(updated),
@@ -520,6 +556,7 @@ export class CloudRouter {
         }
 
         this.broadcastJob(claimed);
+        this.broadcastQueuedJobs();
         const inputUrl = `${this.deps.publicBaseUrl}/api/internal/worker/jobs/${claimed.id}/input`;
         const skinUrl = claimed.skin_zip_path
           ? `${this.deps.publicBaseUrl}/api/internal/worker/jobs/${claimed.id}/skin`
@@ -653,6 +690,7 @@ export class CloudRouter {
 
           this.cleanupJobInputFiles(completed).catch(() => {});
           this.broadcastJob(completed);
+          this.broadcastQueuedJobs();
           this.deps.sendJson(req, res, 200, {
             ok: true,
             expiresAt: completed.expires_at ? new Date(completed.expires_at).toISOString() : null,
@@ -681,6 +719,7 @@ export class CloudRouter {
 
           this.cleanupJobInputFiles(failed).catch(() => {});
           this.broadcastJob(failed);
+          this.broadcastQueuedJobs();
           this.deps.sendJson(req, res, 200, { ok: true });
           return true;
         }

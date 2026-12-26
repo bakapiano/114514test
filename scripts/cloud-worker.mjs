@@ -4,7 +4,7 @@
  *
  * Pure Node ESM (zero extra runtime dependencies).
  * Connects outbound via HTTPS to Server 5 (`b50-studio-bff`), claims 1 queued
- * video job at a time (strictly serial, internal concurrency=2 + h264_videotoolbox),
+ * video job at a time (strictly serial, internal concurrency=3 + h264_videotoolbox),
  * reuses persistent local SSD asset cache (`~/.cache` under worker root),
  * streams finished MP4 directly to Aliyun OSS (`exports/b50-video/<jobId>.mp4`),
  * and always cleans up `/tmp/b50-cloud-jobs/<jobId>`.
@@ -18,10 +18,10 @@ import https from "node:https";
 import { arch, cpus, hostname, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCliBinary, runClipWorkerPool } from "./render-pool.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKER_ROOT = resolve(__dirname, "..");
-const TSX_CLI_PATH = join(WORKER_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -45,7 +45,7 @@ const OSS_ACCESS_KEY_ID = requiredEnv("OSS_ACCESS_KEY_ID");
 const OSS_ACCESS_KEY_SECRET = requiredEnv("OSS_ACCESS_KEY_SECRET");
 
 const WORKER_ID = process.env.CLOUD_WORKER_ID?.trim() || `macmini-m4-${hostname()}`;
-const CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.CLOUD_WORKER_CONCURRENCY || 2)));
+const CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.CLOUD_WORKER_CONCURRENCY || 3)));
 const REQUESTED_ENCODER = process.env.CLOUD_WORKER_ENCODER?.trim() || "auto";
 const FFMPEG_PRESET = process.env.CLOUD_WORKER_PRESET?.trim() || "veryfast";
 const POLL_MS = Math.max(1000, Number(process.env.CLOUD_WORKER_POLL_MS || 3000));
@@ -58,6 +58,8 @@ const MAX_LOGS = 120;
 let resolvedEncoder = "libx264";
 let shuttingDown = false;
 let currentJobId = null;
+/** @type {AbortController | null} */
+let activeJobAbortController = null;
 /** @type {Set<import("node:child_process").ChildProcess>} */
 const activeChildren = new Set();
 
@@ -382,11 +384,23 @@ function countVisibleSongs(b50) {
   return b35.length + b15.length;
 }
 
+const B50_CDN_BASE = "https://b50-cdn.bakapiano.com/maimai";
+const B50_CDN_REFERER = "https://b50.bakapiano.com/";
+const B50_CDN_COOLDOWN_MS = 60_000;
+let b50CdnCooldownUntil = 0;
+
+function isB50CdnHealthy() {
+  return Date.now() >= b50CdnCooldownUntil;
+}
+
+function tripB50CdnCooldown() {
+  b50CdnCooldownUntil = Date.now() + B50_CDN_COOLDOWN_MS;
+}
+
 /**
  * Pre-warms missing song covers into WORKER_ROOT/.cache/covers/<lxnsMusicId>.img
- * directly from fast domestic endpoints (Lxns -> Diving-Fish -> Score Hub) so
- * render-clip-cli.ts gets instant 100% cache hits without waiting on blocked
- * workers.dev fallbacks inside China broadband.
+ * prioritizing b50-cdn.bakapiano.com (with 60s circuit-breaker cooldown) and
+ * gracefully degrading to assets2.lxns.net -> assets.lxns.net -> diving-fish -> Score Hub.
  */
 async function prewarmDomesticCovers(b50, ctx) {
   const entries = [...(b50.b35 || []), ...(b50.b15 || [])].filter((e) => !e.hidden);
@@ -418,25 +432,44 @@ async function prewarmDomesticCovers(b50, ctx) {
       const item = queue.shift();
       if (!item) break;
       const padded = item.musicId.padStart(5, "0");
-      const urls = [
-        `https://assets.lxns.net/maimai/jacket/${item.lxId}.png`,
-        `https://www.diving-fish.com/covers/${padded}.png`,
-        `https://api.maiscorehub.bakapiano.com/api/v1/covers/${item.musicId}`,
+      const candidates = [
+        ...(isB50CdnHealthy()
+          ? [{ url: `${B50_CDN_BASE}/jacket/${item.lxId}.png`, isPrimaryCdn: true, timeoutMs: 8_000 }]
+          : []),
+        { url: `https://assets2.lxns.net/maimai/jacket/${item.lxId}.png`, isPrimaryCdn: false, timeoutMs: 12_000 },
+        { url: `https://assets.lxns.net/maimai/jacket/${item.lxId}.png`, isPrimaryCdn: false, timeoutMs: 12_000 },
+        { url: `https://www.diving-fish.com/covers/${padded}.png`, isPrimaryCdn: false, timeoutMs: 12_000 },
+        { url: `https://api.maiscorehub.bakapiano.com/api/v1/covers/${item.musicId}`, isPrimaryCdn: false, timeoutMs: 12_000 },
       ];
-      for (const url of urls) {
+      for (const candidate of candidates) {
         try {
-          const res = await fetch(url, {
-            headers: { "User-Agent": "maimai-b50-video-studio/1.0" },
-            signal: AbortSignal.timeout(12_000),
+          const headers = {
+            "User-Agent": "maimai-b50-video-studio/1.0",
+            ...(candidate.isPrimaryCdn ? { Referer: B50_CDN_REFERER } : {}),
+          };
+          const res = await fetch(candidate.url, {
+            headers,
+            signal: AbortSignal.timeout(candidate.timeoutMs),
           });
-          if (!res.ok) continue;
+          if (!res.ok) {
+            if (candidate.isPrimaryCdn && res.status !== 404) {
+              tripB50CdnCooldown();
+            }
+            continue;
+          }
           const buf = Buffer.from(await res.arrayBuffer());
           if (buf.length > 500) {
+            if (candidate.isPrimaryCdn) {
+              b50CdnCooldownUntil = 0;
+            }
             await writeFile(item.cachePath, buf);
             fetched += 1;
             break;
           }
         } catch {
+          if (candidate.isPrimaryCdn) {
+            tripB50CdnCooldown();
+          }
           // try next domestic mirror
         }
       }
@@ -463,19 +496,22 @@ function applyResolutionAndFps(b50, jobMeta) {
   b50.settings = settings;
 }
 
-function runTsxStep(ctx, label, scriptRelPath, extraArgs) {
+function runCliStep(ctx, label, cliName, extraArgs) {
   return new Promise((resolvePromise, reject) => {
     if (ctx.cancelled || shuttingDown) {
       reject(new Error("Render job cancelled"));
       return;
     }
-    if (!existsSync(TSX_CLI_PATH)) {
-      reject(new Error(`tsx CLI not found at ${TSX_CLI_PATH}`));
+
+    let invocation;
+    try {
+      invocation = resolveCliBinary(WORKER_ROOT, cliName);
+    } catch (err) {
+      reject(err);
       return;
     }
 
-    const scriptPath = join(WORKER_ROOT, scriptRelPath);
-    const proc = spawn(process.execPath, [TSX_CLI_PATH, scriptPath, ...extraArgs], {
+    const proc = spawn(invocation.execPath, [...invocation.baseArgs, ...extraArgs], {
       cwd: WORKER_ROOT,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
@@ -532,6 +568,9 @@ async function processJob(claimPayload) {
   const clipsDir = join(jobDir, "clips");
   const t0 = Date.now();
 
+  const jobAbortController = new AbortController();
+  activeJobAbortController = jobAbortController;
+
   const ctx = {
     jobId,
     status: "running",
@@ -561,6 +600,7 @@ async function processJob(claimPayload) {
       if (data?.cancelRequested && !ctx.cancelled) {
         log(`Job ${jobId} cancel requested by user — aborting active processes`);
         ctx.cancelled = true;
+        jobAbortController.abort();
         killAllActiveChildren();
       }
     } catch (err) {
@@ -634,7 +674,7 @@ async function processJob(claimPayload) {
     ctx.phase = "intro";
     ctx.currentTask = "正在渲染片头/文字卡片...";
     await pushProgress(true);
-    await runTsxStep(ctx, "intro", "src/render-intro-cli.ts", [
+    await runCliStep(ctx, "intro", "render-intro-cli", [
       "--input",
       b50JsonPath,
       "--out-dir",
@@ -646,43 +686,35 @@ async function processJob(claimPayload) {
     ctx.completedSteps += 1;
     await pushProgress(true);
 
-    // 3. Render song clips in parallel (strictly bounded by CONCURRENCY=2)
+    // 3. Render song clips via persistent compiled worker pool (amortizes fonts, 11 WAVs & skin PNGs)
     ctx.phase = "clips";
-    const orderQueue = Array.from({ length: songCount }, (_, idx) => idx + 1);
-    let clipFailure = null;
-
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, songCount) }, async () => {
-        while (orderQueue.length > 0 && !ctx.cancelled && !clipFailure) {
-          const orderIndex = orderQueue.shift();
-          if (!orderIndex) break;
-          ctx.currentTask = `正在渲染第 ${orderIndex}/${songCount} 首谱面片段 (${resolvedEncoder})...`;
-          try {
-            await runTsxStep(ctx, `clip#${orderIndex}`, "src/render-clip-cli.ts", [
-              "--input",
-              b50JsonPath,
-              "--order",
-              String(orderIndex),
-              "--out-dir",
-              clipsDir,
-              "--preset",
-              FFMPEG_PRESET,
-              "--ffmpeg-threads",
-              String(ffmpegThreads),
-              ...encoderArgs,
-            ]);
-            ctx.completedSteps += 1;
-            await pushProgress(true);
-          } catch (err) {
-            clipFailure = err;
-            killAllActiveChildren();
-            break;
-          }
+    const orderIndices = Array.from({ length: songCount }, (_, idx) => idx + 1);
+    await runClipWorkerPool({
+      projectRoot: WORKER_ROOT,
+      b50Args: { input: b50JsonPath },
+      outDir: clipsDir,
+      orderIndices,
+      concurrency: CONCURRENCY,
+      preset: FFMPEG_PRESET,
+      encoder: resolvedEncoder,
+      ffmpegThreads,
+      env: { B50_VIDEO_ENCODER: resolvedEncoder },
+      signal: jobAbortController.signal,
+      onLog: (workerIdx, line) => {
+        ctx.logs.push(`[w${workerIdx + 1}] ${line}`);
+        if (ctx.logs.length > MAX_LOGS) {
+          ctx.logs.splice(0, ctx.logs.length - MAX_LOGS);
         }
-      }),
-    );
+      },
+      onClipStart: (orderIndex) => {
+        ctx.currentTask = `正在渲染第 ${orderIndex}/${songCount} 首谱面片段 (${resolvedEncoder})...`;
+      },
+      onClipDone: () => {
+        ctx.completedSteps += 1;
+        void pushProgress(true);
+      },
+    });
 
-    if (clipFailure) throw clipFailure;
     if (ctx.cancelled) throw new Error("Render job cancelled");
 
     // 4. Zero-drift single AAC merge
@@ -690,7 +722,7 @@ async function processJob(claimPayload) {
     ctx.currentTask = "正在进行无损视频流 + 零漂移音频合成...";
     await pushProgress(true);
     const outputPath = join(jobDir, "b50.mp4");
-    await runTsxStep(ctx, "merge", "src/merge.ts", [
+    await runCliStep(ctx, "merge", "merge", [
       "--input",
       b50JsonPath,
       "--clips-dir",
@@ -752,6 +784,10 @@ async function processJob(claimPayload) {
     }
   } finally {
     clearInterval(progressTimer);
+    jobAbortController.abort();
+    if (activeJobAbortController === jobAbortController) {
+      activeJobAbortController = null;
+    }
     killAllActiveChildren();
     currentJobId = null;
     try {
@@ -771,6 +807,7 @@ function handleShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   log(`Received ${signal} — stopping poll loop and cleaning up active child processes...`);
+  activeJobAbortController?.abort();
   killAllActiveChildren();
   setTimeout(() => process.exit(0), 5000).unref();
 }

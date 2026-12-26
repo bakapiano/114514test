@@ -38,6 +38,7 @@ const REMOTE_DIR = "$HOME/b50-video-cloud-worker";
 const SYNC_ENV = args["sync-env"] === "true";
 const ENV_LOCAL_FILE = resolve(REPO_ROOT, args["env-file"] || ".env.cloud-worker.local");
 const BFF_BASE_URL = args["bff-url"] || "https://b50.bakapiano.com/api";
+const WORKER_CONCURRENCY = Math.max(1, Math.min(8, Number(args.concurrency || 3)));
 
 function log(msg) {
   console.log(`[DeployMacMini] ${msg}`);
@@ -76,15 +77,23 @@ function parseDotEnvFile(filePath) {
 }
 
 async function main() {
+  log("Pre-compiling CLI worker bundles (npm run build:cli)...");
+  execFileSync(process.execPath, [join(REPO_ROOT, "scripts", "build-cli.mjs")], {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
+
   log(`Packing worker runtime tarball from ${REPO_ROOT} ...`);
   const includePaths = [
     "package.json",
     "package-lock.json",
     "tsconfig.json",
+    "dist-cli",
     "src",
     "vendor",
     "assets",
     "skins",
+    "scripts/render-pool.mjs",
     "scripts/cloud-worker.mjs",
     "scripts/com.bakapiano.b50-video-worker.plist",
   ];
@@ -103,7 +112,7 @@ async function main() {
   // 1. Upload & extract while strictly preserving .env, .cache, worker.log
   log(`Uploading to ${SSH_HOST}:${REMOTE_DIR} ...`);
   runSsh(
-    `mkdir -p "${REMOTE_DIR}" && rm -rf "${REMOTE_DIR}/src" "${REMOTE_DIR}/vendor" "${REMOTE_DIR}/assets" "${REMOTE_DIR}/skins" "${REMOTE_DIR}/scripts" && tar -xzf - -C "${REMOTE_DIR}"`,
+    `mkdir -p "${REMOTE_DIR}" && rm -rf "${REMOTE_DIR}/dist-cli" "${REMOTE_DIR}/src" "${REMOTE_DIR}/vendor" "${REMOTE_DIR}/assets" "${REMOTE_DIR}/skins" "${REMOTE_DIR}/scripts" && tar -xzf - -C "${REMOTE_DIR}"`,
     tarBuf,
   );
 
@@ -140,7 +149,7 @@ async function main() {
       `  echo "BFF_BASE_URL=${BFF_BASE_URL}"`,
       `  echo "CLOUD_WORKER_SECRET=$SECRET"`,
       `  echo "CLOUD_WORKER_ID=macmini-m4-b50-video"`,
-      `  echo "CLOUD_WORKER_CONCURRENCY=2"`,
+      `  echo "CLOUD_WORKER_CONCURRENCY=${WORKER_CONCURRENCY}"`,
       `  echo "CLOUD_WORKER_ENCODER=h264_videotoolbox"`,
       `  echo "CLOUD_WORKER_PRESET=veryfast"`,
       `  echo "OSS_BUCKET=$OSS_BUCKET"`,

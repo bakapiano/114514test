@@ -4,7 +4,12 @@ import {
   TouchDrawOrder,
   type TouchDrawCommand,
 } from "../utils/touchDrawOrder";
-import { RenderContext, getGradientColors } from "./BaseRenderer";
+import {
+  RenderContext,
+  freezeCanvasForDraw,
+  getGradientColors,
+  type DrawableSprite,
+} from "./BaseRenderer";
 import { NoteRenderer } from "./NoteRenderer";
 import { SlideRenderer } from "./SlideRenderer";
 import { HoldRenderer } from "./HoldRenderer";
@@ -293,6 +298,10 @@ export class MainRenderer {
 
   private sensorImage: HTMLImageElement | null = null;
   private sensorImagePath: string;
+  private sensorImageLoaded = false;
+  private sensorLoadPromise: Promise<void> | null = null;
+  private staticStageCache: DrawableSprite | null = null;
+  private staticStageCacheBasis = "";
 
   private backgroundVideo: HTMLVideoElement | null = null;
   private backgroundVideoCache: HTMLCanvasElement | null = null;
@@ -407,8 +416,31 @@ export class MainRenderer {
   }
 
   private loadAssets(): void {
+    this.sensorImageLoaded = false;
     this.sensorImage = new Image();
+    this.sensorLoadPromise = new Promise<void>((resolve) => {
+      if (!this.sensorImage) {
+        resolve();
+        return;
+      }
+      this.sensorImage.onload = () => {
+        this.sensorImageLoaded = true;
+        this.staticStageCache = null;
+        this.staticStageCacheBasis = "";
+        resolve();
+      };
+      this.sensorImage.onerror = () => resolve();
+    });
     this.sensorImage.src = this.sensorImagePath;
+  }
+
+  /** Awaits async decoding of `sensor.webp` (used by offline Node renderers before frame 0). */
+  async waitForAssetsReady(timeoutMs = 500): Promise<void> {
+    if (this.sensorImageLoaded || !this.sensorLoadPromise) return;
+    await Promise.race([
+      this.sensorLoadPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   /**
@@ -478,9 +510,13 @@ export class MainRenderer {
 
     this.setBeatDisplayInfo(measure, beat, fraction, timing.divisor);
     this.profileMark("prepare");
-    this.clear();
-    this.profileMark("clear");
-    this.renderJudgmentLine();
+    if (!this.drawCachedStaticStage()) {
+      this.clear();
+      this.profileMark("clear");
+      this.renderJudgmentLine();
+    } else {
+      this.profileMark("clear");
+    }
     this.profileMark("judgeLine");
     this.renderFireworks(prepared.fireworkTouches, timing);
     this.profileMark("fireworks");
@@ -610,6 +646,68 @@ export class MainRenderer {
     if (!cctx) return;
     cctx.drawImage(video, 0, 0, w, h);
     this.backgroundVideoCacheReady = true;
+  }
+
+  /**
+   * Pre-bakes the static stage background (`#000` fill + pre-scaled `sensor.webp` + white judgment
+   * ring + 8 button dots) ONCE into an immutable `Image` when no background video is active,
+   * eliminating per-frame 2048x2048 -> 654x654 CPU rescaling in `@napi-rs/canvas`.
+   */
+  private drawCachedStaticStage(): boolean {
+    if (this.backgroundVideo && this.backgroundVideo.videoWidth > 0) return false;
+    if (this.logicalSize <= 0) return false;
+    const design = this.config.judgmentLineDesign;
+    const sensorReady =
+      design === "sensor" &&
+      Boolean(
+        this.sensorImage &&
+          this.sensorImage.complete &&
+          (this.sensorImageLoaded || this.sensorImage.naturalWidth > 0),
+      );
+    const basis = `${this.logicalSize}|${this.canvas.width}|${design}|${this.config.mirrorMode}|${sensorReady ? this.sensorImagePath : ""}`;
+    if (!this.staticStageCache || this.staticStageCacheBasis !== basis) {
+      const s = this.logicalSize;
+      const off = document.createElement("canvas");
+      off.width = Math.max(2, Math.round(s));
+      off.height = Math.max(2, Math.round(s));
+      const octx = off.getContext("2d");
+      if (!octx) return false;
+
+      octx.fillStyle = COLORS.BLACK;
+      octx.fillRect(0, 0, s, s);
+      if (design !== "blind") {
+        if (sensorReady && this.sensorImage) {
+          const imgSize = s - 10;
+          const imgX = this.centerX - imgSize / 2;
+          const imgY = this.centerY - imgSize / 2 + 8;
+          octx.drawImage(this.sensorImage, imgX, imgY, imgSize, imgSize);
+        }
+        if (design === "simple" || design === "sensor") {
+          octx.beginPath();
+          octx.arc(this.centerX, this.centerY, this.radius, 0, Math.PI * 2);
+          octx.strokeStyle = COLORS.WHITE;
+          octx.lineWidth = JUDGMENT_LINE_WIDTH_RATIO * this.radius;
+          octx.stroke();
+        }
+        const markerSize = BUTTON_MARKER_RATIO * this.radius;
+        for (let pos = 1; pos <= 8; pos++) {
+          const buttonPos = this.noteRenderer.getPositionOnRing(pos as ButtonPosition);
+          octx.beginPath();
+          octx.arc(buttonPos.x, buttonPos.y, markerSize, 0, Math.PI * 2);
+          octx.fillStyle = COLORS.WHITE;
+          octx.fill();
+        }
+      }
+      this.staticStageCache = off;
+      this.staticStageCacheBasis = basis;
+      freezeCanvasForDraw(off, (img) => {
+        if (this.staticStageCacheBasis === basis && this.staticStageCache === off) {
+          this.staticStageCache = img;
+        }
+      });
+    }
+    this.ctx.drawImage(this.staticStageCache, 0, 0, this.logicalSize, this.logicalSize);
+    return true;
   }
 
   /**

@@ -3,7 +3,13 @@ import {
   type TouchDrawCommand,
   type TouchPart,
 } from "../utils/touchDrawOrder";
-import { BaseRenderer, mixHexColor, RenderContext } from "./BaseRenderer";
+import {
+  BaseRenderer,
+  freezeCanvasForDraw,
+  mixHexColor,
+  RenderContext,
+  type DrawableSprite,
+} from "./BaseRenderer";
 import { TouchNote, TouchHoldStartNote, Point2D } from "../types";
 import {
   TOUCH_APPROACH_MULTIPLIER,
@@ -42,9 +48,9 @@ const TOUCH_HOLD_PROGRESS_GEOMETRY = {
 /** Touch 音符与特效渲染器，负责 Touch/Touch Hold、花瓣收拢、Hold 环形进度、多押外框与烟花特效。 */
 export class TouchRenderer extends BaseRenderer {
   // Touch 花瓣贴图缓存（键: "图层|变体|花瓣索引"）
-  private touchPetalSprites = new Map<string, HTMLCanvasElement>();
+  private touchPetalSprites = new Map<string, DrawableSprite>();
   private touchSpriteBasis = "";
-  private touchHoldProgressSprite: HTMLCanvasElement | null = null;
+  private touchHoldProgressSprite: DrawableSprite | null = null;
   private touchHoldProgressBasis = "";
 
   constructor(context: RenderContext) {
@@ -71,7 +77,7 @@ export class TouchRenderer extends BaseRenderer {
     layer: "sb" | "f" | "w",
     kind: "n" | "s" | "h",
     i: number,
-  ): HTMLCanvasElement {
+  ): DrawableSprite {
     const backingScale = this.getBackingScale();
     const basis = `${this.context.radius}|${backingScale}`;
     if (this.touchSpriteBasis !== basis) {
@@ -81,12 +87,12 @@ export class TouchRenderer extends BaseRenderer {
     // 阴影与白轮廓层与颜色无关，双押和普通音符共用贴图
     const geomKind = layer === "f" ? kind : kind === "h" ? "h" : "n";
     const key = `${layer}|${geomKind}|${i}`;
-    let sprite = this.touchPetalSprites.get(key);
-    if (sprite) return sprite;
+    const cached = this.touchPetalSprites.get(key);
+    if (cached) return cached;
 
     const half = this.getTouchSpriteHalf();
     const sizePx = Math.max(2, Math.ceil(half * 2 * backingScale));
-    sprite = document.createElement("canvas");
+    const sprite = document.createElement("canvas");
     sprite.width = sizePx;
     sprite.height = sizePx;
     const sctx = sprite.getContext("2d")!;
@@ -203,6 +209,11 @@ export class TouchRenderer extends BaseRenderer {
       this.context.ctx = mainCtx;
     }
     this.touchPetalSprites.set(key, sprite);
+    freezeCanvasForDraw(sprite, (img) => {
+      if (this.touchSpriteBasis === basis && this.touchPetalSprites.get(key) === sprite) {
+        this.touchPetalSprites.set(key, img);
+      }
+    });
     return sprite;
   }
 
@@ -227,7 +238,7 @@ export class TouchRenderer extends BaseRenderer {
     return (this.context.radius / PANEL_RADIUS_UNITS) * TOUCH_HOLD_PROGRESS_GEOMETRY.canvasHalf;
   }
 
-  private getTouchHoldProgressSprite(): HTMLCanvasElement {
+  private getTouchHoldProgressSprite(): DrawableSprite {
     const backingScale = this.getBackingScale();
     const basis = `${this.context.radius}|${backingScale}`;
     if (this.touchHoldProgressSprite && this.touchHoldProgressBasis === basis) {
@@ -293,6 +304,11 @@ export class TouchRenderer extends BaseRenderer {
 
     this.touchHoldProgressSprite = sprite;
     this.touchHoldProgressBasis = basis;
+    freezeCanvasForDraw(sprite, (img) => {
+      if (this.touchHoldProgressBasis === basis && this.touchHoldProgressSprite === sprite) {
+        this.touchHoldProgressSprite = img;
+      }
+    });
     return sprite;
   }
 

@@ -28,6 +28,7 @@ export interface CloudJobRow {
   phase: string;
   completed_steps: number;
   total_steps: number;
+  song_count: number;
   current_task: string;
   resolution: string;
   fps: number;
@@ -68,9 +69,14 @@ export interface CloudJobView {
   phase: string;
   completedSteps: number;
   totalSteps: number;
+  songCount: number;
   percent: number;
   currentTask: string;
   queuePosition: number | null;
+  aheadCount: number;
+  estimatedWaitSec: number | null;
+  estimatedRenderSec: number | null;
+  estimatedTotalSec: number | null;
   resolution: string;
   fps: number;
   outputFilename: string | null;
@@ -84,6 +90,12 @@ export interface CloudJobView {
   startedAt: string | null;
   finishedAt: string | null;
   expiresAt: string | null;
+}
+
+export interface CloudQueueEtaSummary {
+  estimatedQueueWaitSec: number;
+  secPerSong1080p60: number;
+  fixedOverheadSec: number;
 }
 
 export interface CloudUserQuota {
@@ -120,6 +132,32 @@ export class CloudDbError extends Error {
 
 const GB = 1024 * 1024 * 1024;
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
+export const DEFAULT_SEC_PER_SONG_1080P60 = 2.8;
+export const DEFAULT_FIXED_OVERHEAD_SEC = 12;
+
+export function getResolutionFpsFactor(resolution: string, fps: number): number {
+  const is720 = resolution === "720p";
+  const is30 = fps <= 30;
+  if (is720 && is30) return 0.3;
+  if (is720) return 0.52;
+  if (is30) return 0.55;
+  return 1.0;
+}
+
+export function effectiveSongCount(row: Pick<CloudJobRow, "song_count" | "total_steps">): number {
+  if (typeof row.song_count === "number" && Number.isFinite(row.song_count) && row.song_count > 0) {
+    return Math.floor(row.song_count);
+  }
+  return Math.max(1, Math.floor((row.total_steps || 1) - 2));
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return DEFAULT_SEC_PER_SONG_1080P60;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
 export function getCstDayStartMs(nowMs: number): number {
   const cstMs = nowMs + CST_OFFSET_MS;
@@ -209,6 +247,7 @@ export class CloudDb {
         phase TEXT NOT NULL,
         completed_steps INTEGER NOT NULL DEFAULT 0,
         total_steps INTEGER NOT NULL DEFAULT 0,
+        song_count INTEGER NOT NULL DEFAULT 0,
         current_task TEXT NOT NULL DEFAULT '',
         resolution TEXT NOT NULL DEFAULT '1080p',
         fps INTEGER NOT NULL DEFAULT 60,
@@ -257,6 +296,12 @@ export class CloudDb {
       CREATE INDEX IF NOT EXISTS idx_cloud_ledger_created ON cloud_download_ledger(created_at);
       CREATE INDEX IF NOT EXISTS idx_cloud_ledger_job ON cloud_download_ledger(job_id);
     `);
+
+    // Backward-compatible column migrations for existing production DBs
+    const jobCols = this.db.prepare(`PRAGMA table_info(cloud_jobs)`).all() as Array<{ name: string }>;
+    if (!jobCols.some((c) => c.name === "song_count")) {
+      this.db.exec(`ALTER TABLE cloud_jobs ADD COLUMN song_count INTEGER NOT NULL DEFAULT 0`);
+    }
   }
 
   close(): void {
@@ -475,6 +520,7 @@ export class CloudDb {
     resolution: string;
     fps: number;
     totalSteps: number;
+    songCount?: number;
     snapshotPath: string;
     skinZipPath: string | null;
     outputFilename: string;
@@ -483,6 +529,10 @@ export class CloudDb {
   }): CloudJobRow {
     const now = input.now ?? Date.now();
     const requireWorker = input.requireOnlineWorker !== false;
+    const songCount =
+      typeof input.songCount === "number" && Number.isFinite(input.songCount) && input.songCount > 0
+        ? Math.floor(input.songCount)
+        : Math.max(1, Math.floor(input.totalSteps - 2));
 
     return this.runTransaction(() => {
       if (requireWorker) {
@@ -525,11 +575,11 @@ export class CloudDb {
         .prepare(
           `INSERT INTO cloud_jobs
             (id, user_sub, user_display_name, status, phase, completed_steps, total_steps,
-             current_task, resolution, fps, snapshot_path, skin_zip_path, worker_id, attempt,
+             song_count, current_task, resolution, fps, snapshot_path, skin_zip_path, worker_id, attempt,
              lease_expires_at, cancel_requested, output_object_key, output_filename,
              output_size_bytes, download_count, max_downloads, error, logs_json,
              created_at, started_at, finished_at, expires_at)
-           VALUES (?, ?, ?, 'queued', 'queued', 0, ?, '排队等待云端节点接单', ?, ?, ?, ?, NULL, 0,
+           VALUES (?, ?, ?, 'queued', 'queued', 0, ?, ?, '排队等待云端节点接单', ?, ?, ?, ?, NULL, 0,
                    NULL, 0, NULL, ?, NULL, 0, ?, NULL, '[]', ?, NULL, NULL, NULL)`,
         )
         .run(
@@ -537,6 +587,7 @@ export class CloudDb {
           input.userSub,
           input.userDisplayName,
           input.totalSteps,
+          songCount,
           input.resolution,
           input.fps,
           input.snapshotPath,
@@ -1041,16 +1092,233 @@ export class CloudDb {
     });
   }
 
-  toJobView(row: CloudJobRow): CloudJobView {
+  // ---- Queue ETA & Rolling Speed Estimator ----
+
+  getRollingSpeedMetrics(): { secPerSong1080p60: number; fixedOverheadSec: number } {
+    const fixedOverheadSec = DEFAULT_FIXED_OVERHEAD_SEC;
+    const rows = this.db
+      .prepare(
+        `SELECT song_count, total_steps, resolution, fps, started_at, finished_at
+         FROM cloud_jobs
+         WHERE status = 'completed'
+           AND song_count > 0
+           AND started_at IS NOT NULL
+           AND finished_at IS NOT NULL
+           AND finished_at > started_at
+         ORDER BY finished_at DESC
+         LIMIT 20`,
+      )
+      .all() as unknown as Array<{
+      song_count: number;
+      total_steps: number;
+      resolution: string;
+      fps: number;
+      started_at: number;
+      finished_at: number;
+    }>;
+
+    const samples: number[] = [];
+    for (const r of rows) {
+      const durationSec = (r.finished_at - r.started_at) / 1000;
+      if (!Number.isFinite(durationSec) || durationSec <= 0) continue;
+      const songs = effectiveSongCount(r);
+      const factor = getResolutionFpsFactor(r.resolution, r.fps);
+      const netRenderSec =
+        durationSec > fixedOverheadSec + 1
+          ? durationSec - fixedOverheadSec
+          : Math.max(1, durationSec * 0.75);
+      const normalized = netRenderSec / (songs * factor);
+      if (Number.isFinite(normalized) && normalized > 0) {
+        samples.push(Math.max(1.0, Math.min(12.0, normalized)));
+      }
+    }
+
+    const secPerSong1080p60 =
+      samples.length > 0
+        ? Math.round(median(samples) * 100) / 100
+        : DEFAULT_SEC_PER_SONG_1080P60;
+    return { secPerSong1080p60, fixedOverheadSec };
+  }
+
+  estimateFullJobRenderSec(
+    row: Pick<CloudJobRow, "song_count" | "total_steps" | "resolution" | "fps">,
+    speed = this.getRollingSpeedMetrics(),
+  ): number {
+    const songs = effectiveSongCount(row);
+    const factor = getResolutionFpsFactor(row.resolution, row.fps);
+    return Math.max(
+      5,
+      Math.round(speed.fixedOverheadSec + songs * speed.secPerSong1080p60 * factor),
+    );
+  }
+
+  estimateRemainingRenderSec(
+    row: CloudJobRow,
+    speed = this.getRollingSpeedMetrics(),
+    now = Date.now(),
+  ): number {
+    if (row.status === "uploading") return 5;
+    const fullEstimate = this.estimateFullJobRenderSec(row, speed);
+    if (row.status === "queued") return fullEstimate;
+    if (row.status !== "running") return 0;
+
+    const elapsedSec =
+      row.started_at != null ? Math.max(0, (now - row.started_at) / 1000) : 0;
+    const totalSteps = Math.max(1, row.total_steps);
+    const completed = Math.min(totalSteps, Math.max(0, row.completed_steps));
+    const remainingSteps = Math.max(0, totalSteps - completed);
+
+    if (remainingSteps === 0) return 5;
+
+    const priorRemaining = Math.max(
+      3,
+      Math.round(fullEstimate * (remainingSteps / totalSteps)),
+    );
+
+    if (completed >= 2 && elapsedSec >= 3) {
+      const liveSecPerStep = elapsedSec / completed;
+      const liveRemaining = Math.round(liveSecPerStep * remainingSteps);
+      const liveWeight = Math.min(0.8, completed / Math.max(4, totalSteps * 0.5));
+      return Math.max(
+        3,
+        Math.round(liveWeight * liveRemaining + (1 - liveWeight) * priorRemaining),
+      );
+    }
+
+    return Math.max(5, Math.round(fullEstimate - Math.min(elapsedSec, fullEstimate * 0.6)));
+  }
+
+  listQueuedJobs(): CloudJobRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM cloud_jobs
+         WHERE status = 'queued'
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as unknown as CloudJobRow[];
+  }
+
+  listRunningJobs(): CloudJobRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM cloud_jobs
+         WHERE status IN ('running', 'uploading')
+         ORDER BY started_at ASC, created_at ASC`,
+      )
+      .all() as unknown as CloudJobRow[];
+  }
+
+  getQueueEtaSummary(now = Date.now()): CloudQueueEtaSummary {
+    const speed = this.getRollingSpeedMetrics();
+    const runningJobs = this.listRunningJobs();
+    const queuedJobs = this.listQueuedJobs();
+    if (runningJobs.length === 0 && queuedJobs.length === 0) {
+      return {
+        estimatedQueueWaitSec: 0,
+        secPerSong1080p60: speed.secPerSong1080p60,
+        fixedOverheadSec: speed.fixedOverheadSec,
+      };
+    }
+
+    const { onlineWorkers } = this.getOnlineWorkerStats(now);
+    const workersDiv = Math.max(1, onlineWorkers);
+    let totalSec = 0;
+    for (const r of runningJobs) {
+      totalSec += this.estimateRemainingRenderSec(r, speed, now);
+    }
+    for (const q of queuedJobs) {
+      totalSec += this.estimateFullJobRenderSec(q, speed);
+    }
+    return {
+      estimatedQueueWaitSec: Math.max(0, Math.round(totalSec / workersDiv)),
+      secPerSong1080p60: speed.secPerSong1080p60,
+      fixedOverheadSec: speed.fixedOverheadSec,
+    };
+  }
+
+  estimateJobEta(
+    row: CloudJobRow,
+    now = Date.now(),
+  ): {
+    queuePosition: number | null;
+    aheadCount: number;
+    estimatedWaitSec: number | null;
+    estimatedRenderSec: number | null;
+    estimatedTotalSec: number | null;
+  } {
+    if (row.status === "completed" || row.status === "failed" || row.status === "cancelled") {
+      return {
+        queuePosition: null,
+        aheadCount: 0,
+        estimatedWaitSec: null,
+        estimatedRenderSec: null,
+        estimatedTotalSec: null,
+      };
+    }
+
+    const speed = this.getRollingSpeedMetrics();
+    if (row.status === "running" || row.status === "uploading") {
+      const renderRem = this.estimateRemainingRenderSec(row, speed, now);
+      return {
+        queuePosition: null,
+        aheadCount: 0,
+        estimatedWaitSec: 0,
+        estimatedRenderSec: renderRem,
+        estimatedTotalSec: renderRem,
+      };
+    }
+
+    // status === "queued"
+    const runningJobs = this.listRunningJobs();
+    const queuedAhead = this.db
+      .prepare(
+        `SELECT * FROM cloud_jobs
+         WHERE status = 'queued'
+           AND (created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(row.created_at, row.created_at, row.id) as unknown as CloudJobRow[];
+
+    const queuePosition = queuedAhead.length + 1;
+    const aheadCount = runningJobs.length + queuedAhead.length;
+    const { onlineWorkers } = this.getOnlineWorkerStats(now);
+    const workersDiv = Math.max(1, onlineWorkers);
+
+    let waitSum = 0;
+    for (const r of runningJobs) {
+      waitSum += this.estimateRemainingRenderSec(r, speed, now);
+    }
+    for (const q of queuedAhead) {
+      waitSum += this.estimateFullJobRenderSec(q, speed);
+    }
+
+    const estimatedWaitSec = Math.max(0, Math.round(waitSum / workersDiv));
+    const estimatedRenderSec = this.estimateFullJobRenderSec(row, speed);
+    return {
+      queuePosition,
+      aheadCount,
+      estimatedWaitSec,
+      estimatedRenderSec,
+      estimatedTotalSec: estimatedWaitSec + estimatedRenderSec,
+    };
+  }
+
+  toJobView(row: CloudJobRow, now = Date.now()): CloudJobView {
+    const eta = this.estimateJobEta(row, now);
     return {
       id: row.id,
       status: row.status,
       phase: row.phase,
       completedSteps: row.completed_steps,
       totalSteps: row.total_steps,
+      songCount: effectiveSongCount(row),
       percent: computePercent(row),
       currentTask: row.current_task,
-      queuePosition: row.status === "queued" ? this.getQueuePosition(row.id) : null,
+      queuePosition: eta.queuePosition,
+      aheadCount: eta.aheadCount,
+      estimatedWaitSec: eta.estimatedWaitSec,
+      estimatedRenderSec: eta.estimatedRenderSec,
+      estimatedTotalSec: eta.estimatedTotalSec,
       resolution: row.resolution,
       fps: row.fps,
       outputFilename: row.output_filename,

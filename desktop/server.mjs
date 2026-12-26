@@ -18,7 +18,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { arch, cpus, homedir, platform } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORTABLE_APP_DIR = process.env.B50_PORTABLE_ROOT
@@ -260,7 +260,7 @@ async function detectSystemCapabilities(forceRefresh = false) {
   const hasHardware = encoderDetails.some((e) => e.hardware && e.available);
   const recommendedConcurrency = hasHardware
     ? Math.min(4, Math.max(2, Math.floor(cpuCores / 2)))
-    : Math.min(3, Math.max(1, Math.floor(cpuCores / 4)));
+    : Math.min(3, Math.max(cpuCores >= 4 ? 2 : 1, Math.floor(cpuCores / 2)));
 
   cachedSystemInfo = {
     platform: platform(),
@@ -475,6 +475,19 @@ async function handleLxnsSongsProxy(_req, res) {
   }
 }
 
+const B50_CDN_BASE = "https://b50-cdn.bakapiano.com/maimai";
+const B50_CDN_REFERER = "https://b50.bakapiano.com/";
+const B50_CDN_COOLDOWN_MS = 60_000;
+let b50CdnCooldownUntil = 0;
+
+function isB50CdnHealthy() {
+  return Date.now() >= b50CdnCooldownUntil;
+}
+
+function tripB50CdnCooldown() {
+  b50CdnCooldownUntil = Date.now() + B50_CDN_COOLDOWN_MS;
+}
+
 async function handleCoverProxy(_req, res, rawMusicId) {
   const musicId = rawMusicId.replace(/\.(png|jpg|jpeg|webp)$/i, "").trim();
   if (!/^\d{1,6}$/.test(musicId)) {
@@ -506,20 +519,37 @@ async function handleCoverProxy(_req, res, rawMusicId) {
 
   const padded = musicId.padStart(5, "0");
   const candidates = [
-    `https://assets.lxns.net/maimai/jacket/${lxnsId}.png`,
-    `https://www.diving-fish.com/covers/${padded}.png`,
-    `https://api.maiscorehub.bakapiano.com/api/v1/covers/${musicId}`,
+    ...(isB50CdnHealthy()
+      ? [{ url: `${B50_CDN_BASE}/jacket/${lxnsId}.png`, isPrimaryCdn: true, timeoutMs: 8_000 }]
+      : []),
+    { url: `https://assets2.lxns.net/maimai/jacket/${lxnsId}.png`, isPrimaryCdn: false, timeoutMs: 15_000 },
+    { url: `https://assets.lxns.net/maimai/jacket/${lxnsId}.png`, isPrimaryCdn: false, timeoutMs: 15_000 },
+    { url: `https://www.diving-fish.com/covers/${padded}.png`, isPrimaryCdn: false, timeoutMs: 15_000 },
+    { url: `https://api.maiscorehub.bakapiano.com/api/v1/covers/${musicId}`, isPrimaryCdn: false, timeoutMs: 15_000 },
   ];
 
   for (const candidate of candidates) {
     try {
-      const upstream = await fetch(candidate, {
-        headers: { "User-Agent": "maimai-b50-desktop-studio/1.0" },
-        signal: AbortSignal.timeout(15_000),
+      const headers = {
+        "User-Agent": "maimai-b50-desktop-studio/1.0",
+        ...(candidate.isPrimaryCdn ? { Referer: B50_CDN_REFERER } : {}),
+      };
+      const upstream = await fetch(candidate.url, {
+        headers,
+        signal: AbortSignal.timeout(candidate.timeoutMs),
       });
-      if (!upstream.ok) continue;
+      if (!upstream.ok) {
+        if (candidate.isPrimaryCdn && upstream.status !== 404) {
+          tripB50CdnCooldown();
+        }
+        continue;
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
       if (buf.length <= 500) continue;
+
+      if (candidate.isPrimaryCdn) {
+        b50CdnCooldownUntil = 0;
+      }
 
       await mkdir(coversDir, { recursive: true });
       await writeFile(cachePath, buf).catch(() => {});
@@ -534,6 +564,9 @@ async function handleCoverProxy(_req, res, rawMusicId) {
       res.end(buf);
       return;
     } catch {
+      if (candidate.isPrimaryCdn) {
+        tripB50CdnCooldown();
+      }
       // try next fallback
     }
   }
@@ -696,10 +729,21 @@ function killChildProcess(proc) {
   }
 }
 
+let renderPoolModulePromise = null;
+function loadRenderPoolModule() {
+  if (!renderPoolModulePromise) {
+    const portablePath = join(__dirname, "render-pool.mjs");
+    const repoPath = join(PROJECT_ROOT, "scripts", "render-pool.mjs");
+    const target = existsSync(portablePath) ? portablePath : repoPath;
+    renderPoolModulePromise = import(pathToFileURL(target).href);
+  }
+  return renderPoolModulePromise;
+}
+
 function resolveCliInvocation(cliName) {
-  // Portable bundle mode: run esbuild-bundled .cjs/.mjs directly with bundled node.exe (zero tsx!)
-  for (const ext of [".cjs", ".mjs"]) {
-    const bundledPath = join(PROJECT_ROOT, "bin", `${cliName}${ext}`);
+  // Prefer pre-compiled esbuild bundles (portable bin/ or repo dist-cli/) with zero tsx overhead
+  for (const rel of [`bin/${cliName}.cjs`, `bin/${cliName}.mjs`, `dist-cli/${cliName}.cjs`]) {
+    const bundledPath = join(PROJECT_ROOT, rel);
     if (existsSync(bundledPath)) {
       return {
         execPath: process.execPath,
@@ -708,10 +752,10 @@ function resolveCliInvocation(cliName) {
     }
   }
 
-  // Dev repo mode: run TypeScript source via tsx
+  // Dev repo fallback: run TypeScript source via tsx
   if (!existsSync(TSX_CLI_PATH)) {
     throw new Error(
-      `Local renderer CLI not found (checked ${join(PROJECT_ROOT, "bin", `${cliName}.cjs`)} and ${TSX_CLI_PATH}).`,
+      `Local renderer CLI not found (checked bin/${cliName}.cjs, dist-cli/${cliName}.cjs, and ${TSX_CLI_PATH}).`,
     );
   }
   return {
@@ -807,7 +851,6 @@ async function executeRenderJob(job, opts) {
 
     const items = buildPlaybackOrderLocal(b50ToWrite);
     const cpuCores = Math.max(1, cpus().length);
-    const ffmpegThreads = Math.max(1, Math.floor(cpuCores / job.concurrency));
     const encoderFlags = job.encoder && job.encoder !== "libx264" ? ["--encoder", job.encoder, "--hwaccel", job.encoder] : ["--encoder", "libx264"];
 
     // Step 1: OP & ED slides
@@ -826,48 +869,74 @@ async function executeRenderJob(job, opts) {
     job.completedSteps += 1;
     broadcastJobEvent(job, "progress");
 
-    // Step 2: Parallel song clips
+    // Step 2: Parallel song clips via persistent compiled worker pool
+    // Includes automatic NVENC session-limit fallback (e.g. older GeForce GPUs capped at 2-3 sessions).
     job.phase = "clips";
-    const queue = [...items];
-    const workerCount = Math.min(job.concurrency, Math.max(1, items.length));
-    let failedError = null;
+    const { runClipWorkerPool } = await loadRenderPoolModule();
+    const itemByOrder = new Map(items.map((it) => [it.orderIndex, it]));
+    const completedOrders = new Set();
+    let activeConcurrency = job.concurrency;
 
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (queue.length > 0 && !job.cancelled && !failedError) {
-          const item = queue.shift();
-          if (!item) break;
-          const label = `clip #${item.orderIndex}/${items.length}`;
-          job.currentTask = `Rendering #${item.orderIndex}/${items.length}: ${item.entry.title || item.entry.musicId}`;
-          broadcastJobEvent(job, "progress");
-          try {
-            await runCliStep(job, label, "render-clip-cli", [
-              "--input",
-              b50JsonPath,
-              "--order",
-              String(item.orderIndex),
-              "--out-dir",
-              clipsDir,
-              "--preset",
-              preset,
-              "--ffmpeg-threads",
-              String(ffmpegThreads),
-              ...encoderFlags,
-            ]);
-            job.completedSteps += 1;
+    while (!job.cancelled) {
+      const remainingOrders = items
+        .map((it) => it.orderIndex)
+        .filter((idx) => !completedOrders.has(idx));
+      if (remainingOrders.length === 0) break;
+
+      const activeFfmpegThreads = Math.max(1, Math.floor(cpuCores / activeConcurrency));
+      try {
+        await runClipWorkerPool({
+          projectRoot: PROJECT_ROOT,
+          b50Args: { input: b50JsonPath },
+          outDir: clipsDir,
+          orderIndices: remainingOrders,
+          concurrency: activeConcurrency,
+          preset,
+          encoder: job.encoder,
+          ffmpegThreads: activeFfmpegThreads,
+          env: { B50_VIDEO_ENCODER: job.encoder },
+          signal: job.abortController.signal,
+          onLog: (workerIdx, line) => {
+            appendJobLog(job, `[w${workerIdx + 1}] ${line}`);
+          },
+          onClipStart: (orderIndex) => {
+            const it = itemByOrder.get(orderIndex);
+            job.currentTask = `Rendering #${orderIndex}/${items.length}: ${it?.entry?.title || it?.entry?.musicId || orderIndex}`;
             broadcastJobEvent(job, "progress");
-          } catch (err) {
-            failedError = err;
-            for (const child of job.children) {
-              killChildProcess(child);
+          },
+          onClipDone: (orderIndex) => {
+            if (!completedOrders.has(orderIndex)) {
+              completedOrders.add(orderIndex);
+              job.completedSteps += 1;
+              broadcastJobEvent(job, "progress");
             }
-            break;
-          }
+          },
+        });
+        break;
+      } catch (poolErr) {
+        if (job.cancelled) throw poolErr;
+        const msg = poolErr instanceof Error ? poolErr.message : String(poolErr);
+        const isNvencSessionLimit =
+          job.encoder === "h264_nvenc" &&
+          activeConcurrency > 1 &&
+          /nvenc|openencodesession|nv_enc_err|out of memory|too many concurrent sessions|cannot init cuda|incompatible client key/i.test(
+            msg,
+          );
+        if (!isNvencSessionLimit) {
+          throw poolErr;
         }
-      }),
-    );
+        const nextConcurrency = activeConcurrency > 2 ? 2 : 1;
+        appendJobLog(
+          job,
+          `[nvenc] Session/VRAM limit detected at concurrency=${activeConcurrency}; retrying remaining clips at concurrency=${nextConcurrency}...`,
+        );
+        activeConcurrency = nextConcurrency;
+        job.concurrency = nextConcurrency;
+        job.currentTask = `NVENC session limit reached — retrying at concurrency=${nextConcurrency}...`;
+        broadcastJobEvent(job, "progress");
+      }
+    }
 
-    if (failedError) throw failedError;
     if (job.cancelled) throw new Error("Render job cancelled");
 
     // Step 3: Lossless FFmpeg merge
@@ -989,6 +1058,7 @@ async function handleStartRender(req, res) {
     error: null,
     logs: [],
     cancelled: false,
+    abortController: new AbortController(),
     children: new Set(),
     sseClients: new Set(),
   };
@@ -1069,6 +1139,7 @@ function handleCancelRenderJob(_req, res, jobId) {
   }
   if (job.status === "running") {
     job.cancelled = true;
+    job.abortController?.abort();
     for (const child of job.children) {
       killChildProcess(child);
     }
@@ -1360,6 +1431,7 @@ function shutdown(signal) {
   for (const job of renderJobs.values()) {
     if (job.status === "running") {
       job.cancelled = true;
+      job.abortController?.abort();
       for (const child of job.children) {
         killChildProcess(child);
       }

@@ -2,6 +2,7 @@ node_modules/
 .cache/
 out/
 dist/
+dist-cli/
 editor/dist/
 .env
 .env.local

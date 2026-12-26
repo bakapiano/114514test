@@ -2,6 +2,11 @@ import * as React from "react";
 import { List, Type, X } from "lucide-react";
 import type { B50Entry } from "@shared-types";
 import type { StudioAdapter } from "../adapter";
+import {
+  getJacketFallbackUrls,
+  isPrimaryAssetUrl,
+  markPrimaryAssetFailed,
+} from "../asset-urls";
 import { getSlidePreviewTitle, type EditorTimelineItem } from "../importers";
 import { getDifficultyBadgeClass, TimelineSidebar } from "./TimelineSidebar";
 
@@ -70,20 +75,35 @@ const DockSlideCard = React.memo(function DockSlideCard({
           className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-border/70 bg-secondary shadow-xs"
         >
           <img
+            key={item.itemId}
             src={adapter.getCoverUrl(item.entry.lxnsMusicId)}
             alt=""
             draggable={false}
             className="h-full w-full object-cover"
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.dataset.primaryFailed === "1" && !isPrimaryAssetUrl(img.currentSrc || img.src)) {
+                markPrimaryAssetFailed();
+                delete img.dataset.primaryFailed;
+              }
+            }}
             onError={(e) => {
               const img = e.currentTarget;
-              if (img.dataset.fallbackStep === "2") return;
-              if (!img.dataset.fallbackStep) {
-                img.dataset.fallbackStep = "1";
-                img.src = `https://assets.lxns.net/maimai/jacket/${item.entry.lxnsMusicId}.png`;
-              } else {
-                img.dataset.fallbackStep = "2";
-                img.src = `https://www.diving-fish.com/covers/${item.entry.musicId.padStart(5, "0")}.png`;
+              const currentUrl = img.currentSrc || img.src;
+              if (isPrimaryAssetUrl(currentUrl)) {
+                img.dataset.primaryFailed = "1";
               }
+              const initialUrl = adapter.getCoverUrl(item.entry.lxnsMusicId);
+              const tried = new Set((img.dataset.triedUrls || initialUrl).split("\n"));
+              tried.add(currentUrl);
+              const nextUrl = getJacketFallbackUrls(
+                item.entry.lxnsMusicId,
+                item.entry.musicId,
+              ).find((u) => !tried.has(u));
+              if (!nextUrl) return;
+              tried.add(nextUrl);
+              img.dataset.triedUrls = Array.from(tried).join("\n");
+              img.src = nextUrl;
             }}
           />
         </div>

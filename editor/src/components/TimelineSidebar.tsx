@@ -2,6 +2,11 @@ import * as React from "react";
 import { Eye, EyeOff, GripVertical, ListMusic, Plus, Trash2 } from "lucide-react";
 import type { B50Entry } from "@shared-types";
 import type { StudioAdapter } from "../adapter";
+import {
+  getJacketFallbackUrls,
+  isPrimaryAssetUrl,
+  markPrimaryAssetFailed,
+} from "../asset-urls";
 import { getSlidePreviewTitle, type EditorTimelineItem } from "../importers";
 
 export const BADGE_ASSET_BASE = `${import.meta.env.BASE_URL.replace(/\/+$/, "")}/skins/scorehub-card/assets/badges`;
@@ -175,21 +180,34 @@ const TimelineSongRow = React.memo(
           <GripVertical className="h-4 w-4" />
         </span>
         <img
+          key={entryKeyStr}
           className="h-[52px] w-[52px] shrink-0 rounded-lg bg-secondary object-cover shadow-xs"
           loading="lazy"
           draggable={false}
           src={coverUrl}
           alt=""
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.dataset.primaryFailed === "1" && !isPrimaryAssetUrl(img.currentSrc || img.src)) {
+              markPrimaryAssetFailed();
+              delete img.dataset.primaryFailed;
+            }
+          }}
           onError={(e) => {
             const img = e.currentTarget;
-            if (img.dataset.fallbackStep === "2") return;
-            if (!img.dataset.fallbackStep) {
-              img.dataset.fallbackStep = "1";
-              img.src = `https://assets.lxns.net/maimai/jacket/${entry.lxnsMusicId}.png`;
-            } else {
-              img.dataset.fallbackStep = "2";
-              img.src = `https://www.diving-fish.com/covers/${entry.musicId.padStart(5, "0")}.png`;
+            const currentUrl = img.currentSrc || img.src;
+            if (isPrimaryAssetUrl(currentUrl)) {
+              img.dataset.primaryFailed = "1";
             }
+            const tried = new Set((img.dataset.triedUrls || coverUrl).split("\n"));
+            tried.add(currentUrl);
+            const nextUrl = getJacketFallbackUrls(entry.lxnsMusicId, entry.musicId).find(
+              (u) => !tried.has(u),
+            );
+            if (!nextUrl) return;
+            tried.add(nextUrl);
+            img.dataset.triedUrls = Array.from(tried).join("\n");
+            img.src = nextUrl;
           }}
         />
         <div className="min-w-0 flex-1 overflow-hidden space-y-1.5" data-testid="song-card-middle">

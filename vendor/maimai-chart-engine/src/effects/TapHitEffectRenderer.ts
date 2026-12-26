@@ -1,4 +1,9 @@
-import { BaseRenderer, type RenderContext } from "../renderers/BaseRenderer";
+import {
+  BaseRenderer,
+  freezeCanvasForDraw,
+  type DrawableSprite,
+  type RenderContext,
+} from "../renderers/BaseRenderer";
 import type { ButtonPosition, Note } from "../types";
 import {
   NOTE_SIZE_RATIO,
@@ -27,8 +32,8 @@ type HitEffectShape = "hexagon" | "star";
 
 /** 按键命中特效渲染器，负责六边形/星 stamp 的烘焙与按进度摆放的星群绘制。 */
 export class TapHitEffectRenderer extends BaseRenderer {
-  // 命中特效 stamp 缓存（六边形/星各一张含 glow），radius/backingScale/color 变化时失效
-  private hitEffectShapeCache = new Map<HitEffectShape, HTMLCanvasElement>();
+  // 命中特效 stamp 缓存（按 "形状|颜色" 键），radius/backingScale 变化时失效（避免多色同帧抖动）
+  private hitEffectShapeCache = new Map<string, DrawableSprite>();
   private hitEffectShapeBasis = "";
 
   constructor(context: RenderContext) {
@@ -160,15 +165,16 @@ export class TapHitEffectRenderer extends BaseRenderer {
    * filter 半径按超采样 backing 像素计算；live 热路径严禁直接设 ctx.filter 造成掉帧。
    * 判定圈半径、backingScale 或颜色变化时缓存失效。
    */
-  private getHitEffectShapeSprite(type: HitEffectShape, color: string): HTMLCanvasElement {
+  private getHitEffectShapeSprite(type: HitEffectShape, color: string): DrawableSprite {
     const cx = this.context.centerX;
     const backingScale = cx > 0 ? this.context.canvas.width / (cx * 2) : 1;
-    const basis = `${this.context.radius}|${backingScale}|${color}`;
+    const basis = `${this.context.radius}|${backingScale}`;
     if (basis !== this.hitEffectShapeBasis) {
       this.hitEffectShapeCache.clear();
       this.hitEffectShapeBasis = basis;
     }
-    const cached = this.hitEffectShapeCache.get(type);
+    const cacheKey = `${type}|${color}`;
+    const cached = this.hitEffectShapeCache.get(cacheKey);
     if (cached) return cached;
 
     const refR = this.scaleByRadius(NOTE_SIZE_RATIO) * 1.36 * 1.5;
@@ -210,7 +216,12 @@ export class TapHitEffectRenderer extends BaseRenderer {
     }
     if (coreBlurPx >= 0.5) offscreenCtx.filter = `blur(${coreBlurPx}px)`;
     offscreenCtx.stroke(path);
-    this.hitEffectShapeCache.set(type, sprite);
+    this.hitEffectShapeCache.set(cacheKey, sprite);
+    freezeCanvasForDraw(sprite, (img) => {
+      if (this.hitEffectShapeBasis === basis && this.hitEffectShapeCache.get(cacheKey) === sprite) {
+        this.hitEffectShapeCache.set(cacheKey, img);
+      }
+    });
     return sprite;
   }
 }

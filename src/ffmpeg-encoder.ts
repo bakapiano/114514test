@@ -10,6 +10,32 @@ export type VideoEncoderId =
 export type ResolvedVideoEncoder = Exclude<VideoEncoderId, "auto">;
 
 let cachedAutoEncoder: ResolvedVideoEncoder | null = null;
+let cachedSupportsRoiOverlay: boolean | null = null;
+
+/**
+ * Probes once per process whether the active `ffmpeg` binary includes the core filters
+ * required for ROI static-backdrop compositing (`overlay`, `loop`, `format`, `color`).
+ * Returns `false` cleanly on slim desktop builds compiled without `overlay`.
+ */
+export function supportsFfmpegRoiOverlay(): boolean {
+  if (process.env.B50_DISABLE_FFMPEG_OVERLAY === "1") return false;
+  if (cachedSupportsRoiOverlay !== null) return cachedSupportsRoiOverlay;
+  try {
+    const out = execFileSync("ffmpeg", ["-hide_banner", "-filters"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    });
+    cachedSupportsRoiOverlay =
+      /\boverlay\b/.test(out) &&
+      /\bloop\b/.test(out) &&
+      /\bformat\b/.test(out) &&
+      /\bcolor\b/.test(out);
+  } catch {
+    cachedSupportsRoiOverlay = false;
+  }
+  return cachedSupportsRoiOverlay;
+}
 
 /**
  * Normalizes CLI `--encoder` / `--hwaccel` flag values into a canonical VideoEncoderId.
@@ -116,7 +142,7 @@ export function buildVideoEncoderArgs(opts: {
           "-c:v",
           "h264_nvenc",
           "-preset",
-          "p4",
+          "p2",
           "-rc",
           "vbr",
           "-cq",
@@ -135,6 +161,8 @@ export function buildVideoEncoderArgs(opts: {
           "h264_videotoolbox",
           "-q:v",
           "65",
+          "-realtime",
+          "0",
           "-pix_fmt",
           "yuv420p",
           "-allow_sw",

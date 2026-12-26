@@ -1,4 +1,9 @@
-import { BaseRenderer, RenderContext } from "./BaseRenderer";
+import {
+  BaseRenderer,
+  RenderContext,
+  freezeCanvasForDraw,
+  type DrawableSprite,
+} from "./BaseRenderer";
 import {
   SlideNote,
   SlideSegment,
@@ -83,6 +88,7 @@ export class SlideRenderer extends BaseRenderer {
   // 稳定状态轨迹的前台离屏画布（签名未变直接复用合成）
   private trackLayer: HTMLCanvasElement | null = null;
   private trackLayerCtx: CanvasRenderingContext2D | null = null;
+  private trackLayerFrozen: DrawableSprite | null = null;
   private trackLayerSignature = "";
   private trackLayerBuiltAtMs = -Infinity;
   // 上次合成的谱面时刻，用于识别 seek 跳变并失效缓存
@@ -597,6 +603,7 @@ export class SlideRenderer extends BaseRenderer {
   }
 
   private clearTrackLayer(): void {
+    this.trackLayerFrozen = null;
     if (!this.trackLayer || !this.trackLayerCtx) return;
     this.trackLayerCtx.setTransform(1, 0, 0, 1, 0, 0);
     this.trackLayerCtx.clearRect(0, 0, this.trackLayer.width, this.trackLayer.height);
@@ -668,13 +675,14 @@ export class SlideRenderer extends BaseRenderer {
     }
 
     if (!this.trackLayer) return;
+    const t = mainCtx.getTransform();
     mainCtx.save();
-    mainCtx.setTransform(1, 0, 0, 1, 0, 0);
-    mainCtx.drawImage(this.trackLayer, 0, 0);
+    mainCtx.setTransform(1, 0, 0, 1, t.e, t.f);
+    mainCtx.drawImage(this.trackLayerFrozen ?? this.trackLayer, 0, 0);
     mainCtx.restore();
   }
 
-  // 获取或初始化用于后台分帧构建的暂存画布，对齐主画布尺寸与变换
+  // 获取或初始化用于后台分帧构建的暂存画布，对齐主画布尺寸与缩放（剥离直接渲染平移偏移）
   private acquireTrackStaging(
     canvas: HTMLCanvasElement,
     mainCtx: CanvasRenderingContext2D,
@@ -692,7 +700,8 @@ export class SlideRenderer extends BaseRenderer {
     const ctx = this.trackStagingCtx!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.trackStaging.width, this.trackStaging.height);
-    ctx.setTransform(mainCtx.getTransform());
+    const t = mainCtx.getTransform();
+    ctx.setTransform(t.a, t.b, t.c, t.d, 0, 0);
     return this.trackStaging;
   }
 
@@ -719,13 +728,21 @@ export class SlideRenderer extends BaseRenderer {
     if (job.nextIndex >= job.entries.length) {
       const front = this.trackLayer;
       const frontCtx = this.trackLayerCtx;
-      this.trackLayer = job.staging;
+      const finishedCanvas = job.staging;
+      const finishedSig = job.signature;
+      this.trackLayer = finishedCanvas;
       this.trackLayerCtx = this.trackStagingCtx;
+      this.trackLayerFrozen = null;
       this.trackStaging = front;
       this.trackStagingCtx = frontCtx;
-      this.trackLayerSignature = job.signature;
+      this.trackLayerSignature = finishedSig;
       this.trackLayerBuiltAtMs = job.currentTimeMs;
       this.trackBuildJob = null;
+      freezeCanvasForDraw(finishedCanvas, (img) => {
+        if (this.trackLayerSignature === finishedSig && this.trackLayer === finishedCanvas) {
+          this.trackLayerFrozen = img;
+        }
+      });
     }
   }
 

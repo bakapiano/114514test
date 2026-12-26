@@ -1,4 +1,10 @@
-import { BaseRenderer, RenderContext, getGradientColors } from "./BaseRenderer";
+import {
+  BaseRenderer,
+  RenderContext,
+  freezeCanvasForDraw,
+  getGradientColors,
+  type DrawableSprite,
+} from "./BaseRenderer";
 import { Note, Point2D, NoteRenderPosition, ButtonPosition } from "../types";
 import {
   NOTE_SIZE_RATIO,
@@ -30,7 +36,7 @@ const TAP_SPRITE_CROP_MARGIN_PX = 1;
 /** 基础音符渲染器，负责 Tap、接近弧、双押线、EX 环及 Break 标记等。 */
 export class NoteRenderer extends BaseRenderer {
   // Tap 贴图缓存（按方位/配色/EX 键），radius 或 mirrorMode 变化时失效
-  private tapSpriteCache = new Map<string, HTMLCanvasElement>();
+  private tapSpriteCache = new Map<string, DrawableSprite>();
   private tapSpriteBasis = "";
 
   constructor(context: RenderContext) {
@@ -398,6 +404,7 @@ export class NoteRenderer extends BaseRenderer {
       if (cropSize % 2 !== sprite.width % 2) cropSize++;
       cropSize = Math.min(cropSize, sprite.width);
       const inset = (sprite.width - cropSize) / 2;
+      if (!("getContext" in sprite) || typeof sprite.getContext !== "function") continue;
       const spriteCtx = sprite.getContext("2d");
       if (!spriteCtx) continue;
       const { data } = spriteCtx.getImageData(0, 0, sprite.width, sprite.height);
@@ -436,18 +443,18 @@ export class NoteRenderer extends BaseRenderer {
     isSimultaneous: boolean,
     isEx: boolean,
     highlightExScale: number,
-  ): HTMLCanvasElement {
+  ): DrawableSprite {
     const basis = `${this.context.radius}|${this.context.config.mirrorMode}`;
     if (basis !== this.tapSpriteBasis) {
       this.tapSpriteCache.clear();
       this.tapSpriteBasis = basis;
     }
     const key = `${position}|${+isBreak}|${+isSimultaneous}|${+isEx}|${highlightExScale}`;
-    let sprite = this.tapSpriteCache.get(key);
-    if (sprite) return sprite;
+    const cached = this.tapSpriteCache.get(key);
+    if (cached) return cached;
 
     const half = this.scaleByRadius(NOTE_SIZE_RATIO) * 1.36 * TAP_SPRITE_HALF_RATIO;
-    sprite = document.createElement("canvas");
+    const sprite = document.createElement("canvas");
     sprite.width = sprite.height = Math.max(2, Math.ceil(half * 2 * TAP_SPRITE_SUPERSAMPLE));
     const offscreenCtx = sprite.getContext("2d")!;
     offscreenCtx.setTransform(
@@ -466,6 +473,11 @@ export class NoteRenderer extends BaseRenderer {
       this.context.ctx = mainCtx;
     }
     this.tapSpriteCache.set(key, sprite);
+    freezeCanvasForDraw(sprite, (img) => {
+      if (this.tapSpriteBasis === basis && this.tapSpriteCache.get(key) === sprite) {
+        this.tapSpriteCache.set(key, img);
+      }
+    });
     return sprite;
   }
 

@@ -81,11 +81,14 @@ function decodeToPcmF32(inputPath: string, seekSec?: number, durationSec?: numbe
       }
       const raw = Buffer.concat(chunks);
       const sampleCount = Math.floor(raw.byteLength / 4);
-      const out = new Float32Array(sampleCount);
-      for (let i = 0; i < sampleCount; i++) {
-        out[i] = raw.readFloatLE(i * 4);
+      const byteLen = sampleCount * 4;
+      if (raw.byteOffset % 4 === 0) {
+        resolve(new Float32Array(raw.buffer, raw.byteOffset, sampleCount));
+      } else {
+        const aligned = new ArrayBuffer(byteLen);
+        new Uint8Array(aligned).set(raw.subarray(0, byteLen));
+        resolve(new Float32Array(aligned));
       }
-      resolve(out);
     });
   });
 }
@@ -129,6 +132,13 @@ async function loadSoundBank(assetRoot: string): Promise<SoundBank> {
 
   soundBankCache = { buffers, touchHoldLoopStartFrame };
   return soundBankCache;
+}
+
+/**
+ * Pre-decodes all 11 static chart hit-sound WAVs once per persistent worker process.
+ */
+export async function warmSoundBank(assetRoot: string): Promise<void> {
+  await loadSoundBank(assetRoot);
 }
 
 /**

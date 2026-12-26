@@ -10,7 +10,10 @@ import {
 import type { StudioAdapter } from "./adapter";
 import {
   fetchAssetWithFallback,
+  getJacketFallbackUrls,
   getPrimaryMusicUrl,
+  isPrimaryAssetUrl,
+  markPrimaryAssetFailed,
 } from "./asset-urls";
 
 // ---------------------------------------------------------------------------
@@ -539,12 +542,32 @@ export async function loadCoverImageCached(
   if (existing) return existing;
 
   const p = new Promise<HTMLImageElement | null>((resolve) => {
-    const candidates: Array<{ url: string; cors: boolean }> = [
-      { url: adapter.getCoverUrl(lxnsMusicId), cors: true },
-      { url: `https://assets.lxns.net/maimai/jacket/${lxnsMusicId}.png`, cors: false },
-      { url: `https://www.diving-fish.com/covers/${musicId.padStart(5, "0")}.png`, cors: false },
-    ];
+    const seen = new Set<string>();
+    const candidates: Array<{ url: string; cors: boolean }> = [];
+    const pushCand = (url: string, cors: boolean) => {
+      const keyStr = `${cors ? "1" : "0"}:${url}`;
+      if (seen.has(keyStr)) return;
+      seen.add(keyStr);
+      candidates.push({ url, cors });
+    };
+
+    if (adapter.localApiBaseUrl) {
+      pushCand(adapter.getCoverUrl(lxnsMusicId), true);
+    }
+
+    const jacketUrls = getJacketFallbackUrls(lxnsMusicId, musicId);
+    for (const url of jacketUrls) {
+      const isCdnOrLxns2 =
+        isPrimaryAssetUrl(url) || url.startsWith("https://assets2.lxns.net/");
+      pushCand(url, isCdnOrLxns2);
+    }
+    // BFF cover proxy fallback for CORS-safe canvas rendering if direct CDN/Lxns2 fail
+    if (!adapter.localApiBaseUrl) {
+      pushCand(`${adapter.bffBaseUrl}/cover/${encodeURIComponent(String(lxnsMusicId))}`, true);
+    }
+
     let idx = 0;
+    let primaryCdnFailed = false;
 
     const tryNext = () => {
       if (idx >= candidates.length) {
@@ -556,11 +579,19 @@ export async function loadCoverImageCached(
       const img = new Image();
       if (cand.cors) img.crossOrigin = "anonymous";
       img.onload = () => {
+        if (primaryCdnFailed && !isPrimaryAssetUrl(cand.url)) {
+          markPrimaryAssetFailed();
+        }
         coverImageCache.set(key, img);
         coverInFlight.delete(key);
         resolve(img);
       };
-      img.onerror = () => tryNext();
+      img.onerror = () => {
+        if (isPrimaryAssetUrl(cand.url)) {
+          primaryCdnFailed = true;
+        }
+        tryNext();
+      };
       img.src = cand.url;
     };
 

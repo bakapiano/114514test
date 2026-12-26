@@ -1,4 +1,9 @@
-import { BaseRenderer, RenderContext } from "../renderers/BaseRenderer";
+import {
+  BaseRenderer,
+  freezeCanvasForDraw,
+  type DrawableSprite,
+  type RenderContext,
+} from "../renderers/BaseRenderer";
 import { TouchHoldStartNote, TouchNote, TouchPosition } from "../types";
 import { HIT_EFFECT_COLORS, TOUCH_RING_ALPHA_PROFILE } from "./constants";
 import { PANEL_RADIUS_UNITS } from "../utils/constants";
@@ -128,7 +133,7 @@ function clampedTravel(age: number, startSpeed: number, clampSpeed: number): num
 /** Touch 命中特效渲染器，负责中心扩散光环与星点粒子群绘制。 */
 export class TouchHitEffectRenderer extends BaseRenderer {
   // 星点贴图缓存（4 帧），backingScale 或颜色变化时失效
-  private starSprites: HTMLCanvasElement[] | null = null;
+  private starSprites: DrawableSprite[] | null = null;
   private starSpriteBasis = "";
 
   constructor(context: RenderContext) {
@@ -312,7 +317,7 @@ export class TouchHitEffectRenderer extends BaseRenderer {
   }
 
   /** 获取或烘焙 4 帧星点贴图，backingScale 或颜色变化时重新生成。 */
-  private getStarSprites(color: Rgb): HTMLCanvasElement[] {
+  private getStarSprites(color: Rgb): DrawableSprite[] {
     const cx = this.context.centerX;
     const backingScale = cx > 0 ? this.context.canvas.width / (cx * 2) : 1;
     const basis = `${backingScale}|${color.r}|${color.g}|${color.b}`;
@@ -320,7 +325,7 @@ export class TouchHitEffectRenderer extends BaseRenderer {
 
     const half = STAR_SPRITE_REF_OUTER_R * STAR_SPRITE_HALF_RATIO;
     const sizePx = Math.max(2, Math.ceil(half * 2 * Math.max(1, backingScale)));
-    const sprites: HTMLCanvasElement[] = [];
+    const sprites: DrawableSprite[] = [];
     for (let frame = 0; frame < 4; frame++) {
       const sprite = document.createElement("canvas");
       sprite.width = sprite.height = sizePx;
@@ -335,6 +340,12 @@ export class TouchHitEffectRenderer extends BaseRenderer {
       );
       this.drawStarFrame(sctx, 0, 0, STAR_SPRITE_REF_OUTER_R, 0, color, 1, frame as StarFrame);
       sprites.push(sprite);
+      const idx = frame;
+      freezeCanvasForDraw(sprite, (img) => {
+        if (this.starSpriteBasis === basis && this.starSprites?.[idx] === sprite) {
+          this.starSprites[idx] = img;
+        }
+      });
     }
     this.starSprites = sprites;
     this.starSpriteBasis = basis;

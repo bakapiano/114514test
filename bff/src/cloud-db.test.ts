@@ -4,8 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { signEdgeDownloadUrl } from "./cloud-auth.js";
-import { CloudDb, CloudDbError } from "./cloud-db.js";
+import {
+  CloudDb,
+  CloudDbError,
+  DEFAULT_FIXED_OVERHEAD_SEC,
+  DEFAULT_SEC_PER_SONG_1080P60,
+  getResolutionFpsFactor,
+} from "./cloud-db.js";
 
 function createTestDb(overrides?: ConstructorParameters<typeof CloudDb>[0]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b50-cloud-db-test-"));
@@ -404,5 +411,176 @@ describe("CloudDb queue, quotas, leases, download limits & EdgeScript signing", 
         edgeSecret: "secret",
       }),
     );
+  });
+
+  it("computes queue position, aheadCount, rolling speed, and live-blended ETA across queued/running/terminal", () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const t0 = 1_750_000_000_000;
+      registerOnlineWorker(db, "w1", t0);
+
+      // Idle summary -> 0 wait, fallback prior 4.5s/song + 12s overhead
+      const idleSummary = db.getQueueEtaSummary(t0);
+      assert.equal(idleSummary.estimatedQueueWaitSec, 0);
+      assert.equal(idleSummary.secPerSong1080p60, DEFAULT_SEC_PER_SONG_1080P60);
+      assert.equal(idleSummary.fixedOverheadSec, DEFAULT_FIXED_OVERHEAD_SEC);
+
+      // Verify pixel-rate scale factors
+      assert.equal(getResolutionFpsFactor("1080p", 60), 1.0);
+      assert.equal(getResolutionFpsFactor("1080p", 30), 0.55);
+      assert.equal(getResolutionFpsFactor("720p", 60), 0.52);
+      assert.equal(getResolutionFpsFactor("720p", 30), 0.3);
+
+      // Enqueue 3 jobs: j1 (10 songs 1080p60), j2 (20 songs 720p60), j3 (10 songs 720p30)
+      db.enqueueJob({
+        id: "cj_eta_1",
+        userSub: "u1",
+        userDisplayName: "U1",
+        resolution: "1080p",
+        fps: 60,
+        totalSteps: 12,
+        songCount: 10,
+        snapshotPath: "/tmp/e1.json",
+        skinZipPath: null,
+        outputFilename: "e1.mp4",
+        now: t0 + 10,
+      });
+      db.enqueueJob({
+        id: "cj_eta_2",
+        userSub: "u2",
+        userDisplayName: "U2",
+        resolution: "720p",
+        fps: 60,
+        totalSteps: 22,
+        songCount: 20,
+        snapshotPath: "/tmp/e2.json",
+        skinZipPath: null,
+        outputFilename: "e2.mp4",
+        now: t0 + 20,
+      });
+      db.enqueueJob({
+        id: "cj_eta_3",
+        userSub: "u3",
+        userDisplayName: "U3",
+        resolution: "720p",
+        fps: 30,
+        totalSteps: 12,
+        songCount: 10,
+        snapshotPath: "/tmp/e3.json",
+        skinZipPath: null,
+        outputFilename: "e3.mp4",
+        now: t0 + 30,
+      });
+
+      // Claim j1 -> now 1 running + 2 queued
+      const j1 = db.claimNextQueuedJob("w1", 90_000, t0 + 1000)!;
+      const v1Start = db.toJobView(j1, t0 + 1000);
+      assert.equal(v1Start.queuePosition, null);
+      assert.equal(v1Start.aheadCount, 0);
+      assert.equal(v1Start.estimatedWaitSec, 0);
+      assert.equal(v1Start.estimatedRenderSec, Math.round(12 + 10 * 2.8 * 1.0)); // 40s
+      assert.equal(v1Start.estimatedTotalSec, 40);
+      assert.equal(v1Start.songCount, 10);
+
+      // Update j1 progress (6/12 done in 30s -> live pace 5s/step -> 30s remaining, blended with prior 20s)
+      const p1 = db.updateJobProgress(
+        "cj_eta_1",
+        "w1",
+        { phase: "clips", completedSteps: 6, totalSteps: 12, currentTask: "Song 6" },
+        t0 + 31_000,
+      );
+      const v1Mid = db.toJobView(p1.job, t0 + 31_000);
+      assert.ok(v1Mid.estimatedRenderSec! >= 22 && v1Mid.estimatedRenderSec! <= 32);
+
+      // Inspect j2 (queuePosition=1, aheadCount=1 because j1 is running!)
+      const v2 = db.toJobView(db.getJobById("cj_eta_2")!, t0 + 31_000);
+      assert.equal(v2.queuePosition, 1);
+      assert.equal(v2.aheadCount, 1);
+      assert.equal(v2.estimatedWaitSec, v1Mid.estimatedRenderSec);
+      assert.equal(v2.estimatedRenderSec, Math.round(12 + 20 * 2.8 * 0.52)); // 41s
+      assert.equal(v2.estimatedTotalSec, v2.estimatedWaitSec! + v2.estimatedRenderSec!);
+
+      // Inspect j3 (queuePosition=2, aheadCount=2: j1 running + j2 queued)
+      const v3 = db.toJobView(db.getJobById("cj_eta_3")!, t0 + 31_000);
+      assert.equal(v3.queuePosition, 2);
+      assert.equal(v3.aheadCount, 2);
+      assert.equal(v3.estimatedWaitSec, v1Mid.estimatedRenderSec! + v2.estimatedRenderSec!);
+      assert.equal(v3.estimatedRenderSec, Math.round(12 + 10 * 2.8 * 0.3)); // 20s
+      assert.equal(v3.estimatedTotalSec, v3.estimatedWaitSec! + v3.estimatedRenderSec!);
+
+      // Queue summary includes j1 remaining + j2 + j3
+      const busySummary = db.getQueueEtaSummary(t0 + 31_000);
+      assert.equal(
+        busySummary.estimatedQueueWaitSec,
+        v1Mid.estimatedRenderSec! + v2.estimatedRenderSec! + v3.estimatedRenderSec!,
+      );
+
+      // Complete j1 after 72s (net 60s / 10 songs = 6.0s/song) -> terminal ETA fields null & rolling speed updates to 6.0!
+      const j1Done = db.completeJob(
+        "cj_eta_1",
+        "w1",
+        { outputObjectKey: "exports/b50-video/cj_eta_1.mp4", outputSizeBytes: 5_000_000 },
+        t0 + 73_000,
+      );
+      const v1Done = db.toJobView(j1Done, t0 + 73_000);
+      assert.equal(v1Done.queuePosition, null);
+      assert.equal(v1Done.aheadCount, 0);
+      assert.equal(v1Done.estimatedWaitSec, null);
+      assert.equal(v1Done.estimatedRenderSec, null);
+      assert.equal(v1Done.estimatedTotalSec, null);
+
+      const updatedSpeed = db.getRollingSpeedMetrics();
+      assert.equal(updatedSpeed.secPerSong1080p60, 6);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("seamlessly migrates an existing DB missing song_count column", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b50-cloud-mig-test-"));
+    const dbPath = path.join(dir, "cloud-jobs.db");
+    try {
+      // Simulate pre-#303 schema without song_count
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        CREATE TABLE cloud_jobs (
+          id TEXT PRIMARY KEY,
+          user_sub TEXT NOT NULL,
+          user_display_name TEXT NOT NULL,
+          status TEXT NOT NULL,
+          phase TEXT NOT NULL,
+          completed_steps INTEGER NOT NULL DEFAULT 0,
+          total_steps INTEGER NOT NULL DEFAULT 0,
+          current_task TEXT NOT NULL DEFAULT '',
+          resolution TEXT NOT NULL DEFAULT '1080p',
+          fps INTEGER NOT NULL DEFAULT 60,
+          snapshot_path TEXT NOT NULL,
+          skin_zip_path TEXT,
+          worker_id TEXT,
+          attempt INTEGER NOT NULL DEFAULT 0,
+          lease_expires_at INTEGER,
+          cancel_requested INTEGER NOT NULL DEFAULT 0,
+          output_object_key TEXT,
+          output_filename TEXT,
+          output_size_bytes INTEGER,
+          download_count INTEGER NOT NULL DEFAULT 0,
+          max_downloads INTEGER NOT NULL DEFAULT 3,
+          error TEXT,
+          logs_json TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          finished_at INTEGER,
+          expires_at INTEGER
+        );
+      `);
+      legacy.close();
+
+      const db = new CloudDb({ dataDir: dir });
+      const cols = db.db.prepare(`PRAGMA table_info(cloud_jobs)`).all() as Array<{ name: string }>;
+      assert.ok(cols.some((c) => c.name === "song_count"));
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
