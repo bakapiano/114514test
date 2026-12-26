@@ -53,7 +53,7 @@ export function freezeCanvasForDraw(
   canvas: HTMLCanvasElement,
   onReady?: (img: HTMLImageElement) => void,
 ): HTMLCanvasElement {
-  const maybeNodeCanvas = canvas as unknown as { encodeSync?: (fmt: string) => Buffer };
+  const maybeNodeCanvas = canvas as unknown as { encodeSync?: (fmt: string) => Uint8Array };
   if (!onReady || typeof maybeNodeCanvas.encodeSync !== "function" || typeof Image !== "function") {
     return canvas;
   }
@@ -65,7 +65,7 @@ export function freezeCanvasForDraw(
         onReady(img);
       }
     };
-    (img as unknown as { src: Buffer }).src = png;
+    (img as unknown as { src: Uint8Array }).src = png;
   } catch {
     // Keep original canvas if synchronous PNG encode fails
   }
