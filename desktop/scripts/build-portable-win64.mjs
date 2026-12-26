@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Build BOTH 100% self-contained Windows x64 distributions for
- * maimai B50 Video Studio Desktop (with 5.71 MiB slim static FFmpeg):
+ * maimai B50 Video Studio Desktop (with slim static FFmpeg v2: NVENC + AMF + MF + libx264 + overlay/loop):
  *
  * Outputs (under desktop/dist-portable/):
  *   1. maimai-b50-video-studio-win64-portable.zip  (unzip & run portable folder)
@@ -12,7 +12,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,6 +21,10 @@ const DESKTOP_DIR = resolve(__dirname, "..");
 const REPO_ROOT = resolve(DESKTOP_DIR, "..");
 
 const APP_VERSION = "1.0.0";
+const FFMPEG_SLIM_REPO = "bakapiano/maimai-b50-video-template";
+const FFMPEG_SLIM_RELEASE_TAG = "ffmpeg-slim-v2";
+const FFMPEG_SLIM_ASSET_NAME = "ffmpeg-slim-win64.exe";
+const FFMPEG_SLIM_CACHE_FILE = "ffmpeg-slim-v2-win64.exe";
 const DIST_BASE = join(DESKTOP_DIR, "dist-portable");
 const PORTABLE_NAME = "maimai-b50-video-studio";
 const STAGE_DIR = join(DIST_BASE, PORTABLE_NAME);
@@ -63,18 +67,77 @@ function resolveWindowsBinary(cmdName) {
   throw new Error(`Resolved candidates for "${cmdName}" were empty/0-byte: ${candidates.join(", ")}`);
 }
 
-function resolveFfmpegBinary() {
+async function downloadSlimFfmpegV2(destPath) {
+  const cacheDir = dirname(destPath);
+  mkdirSync(cacheDir, { recursive: true });
+  const tmpPath = `${destPath}.tmp`;
+  rmSync(tmpPath, { force: true });
+
+  const url = `https://github.com/${FFMPEG_SLIM_REPO}/releases/download/${FFMPEG_SLIM_RELEASE_TAG}/${FFMPEG_SLIM_ASSET_NAME}`;
+  log(`Downloading ${FFMPEG_SLIM_RELEASE_TAG} (${FFMPEG_SLIM_ASSET_NAME}) -> ${destPath} ...`);
+  try {
+    const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 1_000_000) {
+      throw new Error(`Downloaded ${FFMPEG_SLIM_ASSET_NAME} too small (${buf.length} bytes)`);
+    }
+    writeFileSync(tmpPath, buf);
+    renameSync(tmpPath, destPath);
+    log(`Cached ${FFMPEG_SLIM_CACHE_FILE} (${formatMiB(buf.length)})`);
+    return destPath;
+  } catch (fetchErr) {
+    rmSync(tmpPath, { force: true });
+    log(`Direct download failed (${fetchErr instanceof Error ? fetchErr.message : String(fetchErr)}), trying gh release download...`);
+    const ghRes = spawnSync(
+      "gh",
+      [
+        "release",
+        "download",
+        FFMPEG_SLIM_RELEASE_TAG,
+        "-R",
+        FFMPEG_SLIM_REPO,
+        "-p",
+        FFMPEG_SLIM_ASSET_NAME,
+        "-O",
+        tmpPath,
+        "--clobber",
+      ],
+      { stdio: "inherit", windowsHide: true },
+    );
+    if (ghRes.status === 0 && existsSync(tmpPath) && statSync(tmpPath).size > 1_000_000) {
+      renameSync(tmpPath, destPath);
+      log(`Cached ${FFMPEG_SLIM_CACHE_FILE} via gh (${formatMiB(statSync(destPath).size)})`);
+      return destPath;
+    }
+    rmSync(tmpPath, { force: true });
+    throw new Error(
+      `Failed to fetch ${FFMPEG_SLIM_RELEASE_TAG}/${FFMPEG_SLIM_ASSET_NAME} via HTTPS or gh CLI.`,
+    );
+  }
+}
+
+async function resolveFfmpegBinary() {
   // 1. Explicit env override
   if (process.env.B50_FFMPEG_PATH && existsSync(process.env.B50_FFMPEG_PATH)) {
     return { path: realpathSync(process.env.B50_FFMPEG_PATH), source: "env:B50_FFMPEG_PATH" };
   }
-  // 2. Ultra-slim statically-linked FFmpeg build (preferred for small portable/installer size)
-  const slimCandidate = join(DESKTOP_DIR, ".cache", "ffmpeg-slim-win64.exe");
+  // 2. Versioned ultra-slim statically-linked FFmpeg v2 build (never reuses stale v1 cache!)
+  const slimCandidate = join(DESKTOP_DIR, ".cache", FFMPEG_SLIM_CACHE_FILE);
   if (existsSync(slimCandidate) && statSync(slimCandidate).size > 1_000_000) {
-    return { path: realpathSync(slimCandidate), source: "desktop/.cache/ffmpeg-slim-win64.exe" };
+    return { path: realpathSync(slimCandidate), source: `desktop/.cache/${FFMPEG_SLIM_CACHE_FILE}` };
   }
-  // 3. System FFmpeg fallback
-  return { path: resolveWindowsBinary("ffmpeg"), source: "system-PATH" };
+  // 3. Auto-download ffmpeg-slim-v2 release asset into versioned cache
+  try {
+    const downloaded = await downloadSlimFfmpegV2(slimCandidate);
+    return { path: realpathSync(downloaded), source: `release:${FFMPEG_SLIM_RELEASE_TAG}` };
+  } catch (err) {
+    if (process.env.B50_ALLOW_SYSTEM_FFMPEG === "1") {
+      log(`WARN: ${err instanceof Error ? err.message : String(err)} — falling back to system PATH (B50_ALLOW_SYSTEM_FFMPEG=1).`);
+      return { path: resolveWindowsBinary("ffmpeg"), source: "system-PATH" };
+    }
+    throw err;
+  }
 }
 
 function findMakeNsis() {
@@ -208,7 +271,7 @@ async function main() {
   cpSync(realNodeExe, destNodeExe);
   log(`Copied node.exe from ${realNodeExe} (${formatMiB(statSync(destNodeExe).size)})`);
 
-  const resolvedFfmpeg = resolveFfmpegBinary();
+  const resolvedFfmpeg = await resolveFfmpegBinary();
   const realFfmpegExe = resolvedFfmpeg.path;
   const destFfmpegExe = join(RESOURCES_RUNTIME, "ffmpeg.exe");
   cpSync(realFfmpegExe, destFfmpegExe);

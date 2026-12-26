@@ -114,8 +114,9 @@ const MIME_TYPES = {
 const ENCODER_CATALOG = [
   { id: "h264_nvenc", label: "NVIDIA NVENC (GPU)", hardware: true, priority: 1 },
   { id: "h264_videotoolbox", label: "Apple VideoToolbox (GPU)", hardware: true, priority: 2 },
-  { id: "h264_qsv", label: "Intel Quick Sync (GPU)", hardware: true, priority: 3 },
-  { id: "h264_amf", label: "AMD AMF (GPU)", hardware: true, priority: 4 },
+  { id: "h264_amf", label: "AMD AMF (GPU)", hardware: true, priority: 3 },
+  { id: "h264_qsv", label: "Intel Quick Sync (GPU)", hardware: true, priority: 4 },
+  { id: "h264_mf", label: "Windows MediaFoundation (GPU)", hardware: true, priority: 5 },
   { id: "libx264", label: "CPU Software (libx264)", hardware: false, priority: 99 },
 ];
 
@@ -177,6 +178,10 @@ function execCapture(cmd, args, timeoutMs = 5000) {
 async function probeEncoderUsable(encoderId) {
   // Actually encode a tiny 1-frame 256x256 black frame to null muxer so we
   // verify real GPU/driver support instead of trusting FFmpeg compile flags.
+  // Hardware Windows MediaFoundation MFTs require `-hw_encoding 1` (to reject
+  // slow software MFT fallback) and `-pix_fmt nv12` for format negotiation.
+  const isMf = encoderId === "h264_mf";
+  const needsNv12 = isMf || encoderId === "h264_qsv";
   const res = await execCapture(
     "ffmpeg",
     [
@@ -190,9 +195,10 @@ async function probeEncoderUsable(encoderId) {
       "-frames:v",
       "1",
       "-pix_fmt",
-      "yuv420p",
+      needsNv12 ? "nv12" : "yuv420p",
       "-c:v",
       encoderId,
+      ...(isMf ? ["-hw_encoding", "1"] : []),
       "-f",
       "null",
       "-",
@@ -851,26 +857,59 @@ async function executeRenderJob(job, opts) {
 
     const items = buildPlaybackOrderLocal(b50ToWrite);
     const cpuCores = Math.max(1, cpus().length);
-    const encoderFlags = job.encoder && job.encoder !== "libx264" ? ["--encoder", job.encoder, "--hwaccel", job.encoder] : ["--encoder", "libx264"];
+    const HW_ENCODER_ERR_RE =
+      /nvenc|openencodesession|nv_enc_err|out of memory|too many concurrent sessions|cannot init cuda|incompatible client key|h264_amf|amf|h264_mf|mediafoundation|format negotiation|mfenc|h264_qsv|mfx|error while opening encoder|could not open encoder/i;
+    const cpuFallbackConcurrency = Math.min(3, Math.max(cpuCores >= 4 ? 2 : 1, Math.floor(cpuCores / 2)));
+    let activeEncoder = job.encoder || "libx264";
+    const buildEncoderFlags = (enc) =>
+      enc && enc !== "libx264" ? ["--encoder", enc, "--hwaccel", enc] : ["--encoder", "libx264"];
 
-    // Step 1: OP & ED slides
+    // Step 1: OP & ED slides (with automatic libx264 fallback if HW driver fails)
     job.phase = "intro";
     job.currentTask = "Rendering OP / ED slides...";
     broadcastJobEvent(job, "progress");
-    await runCliStep(job, "intro", "render-intro-cli", [
-      "--input",
-      b50JsonPath,
-      "--out-dir",
-      clipsDir,
-      "--preset",
-      preset,
-      ...encoderFlags,
-    ]);
+    try {
+      await runCliStep(job, "intro", "render-intro-cli", [
+        "--input",
+        b50JsonPath,
+        "--out-dir",
+        clipsDir,
+        "--preset",
+        preset,
+        ...buildEncoderFlags(activeEncoder),
+      ]);
+    } catch (introErr) {
+      if (job.cancelled) throw introErr;
+      const msg = introErr instanceof Error ? introErr.message : String(introErr);
+      if (activeEncoder === "libx264" || !HW_ENCODER_ERR_RE.test(msg)) {
+        throw introErr;
+      }
+      appendJobLog(
+        job,
+        `[encoder] Hardware encoder ${activeEncoder} failed on OP/ED (${msg.slice(0, 120)}); falling back to libx264...`,
+      );
+      activeEncoder = "libx264";
+      job.encoder = "libx264";
+      job.concurrency = Math.min(job.concurrency, cpuFallbackConcurrency);
+      job.currentTask = "Hardware encoder unavailable — falling back to CPU (libx264)...";
+      broadcastJobEvent(job, "progress");
+      await runCliStep(job, "intro", "render-intro-cli", [
+        "--input",
+        b50JsonPath,
+        "--out-dir",
+        clipsDir,
+        "--preset",
+        preset,
+        "--encoder",
+        "libx264",
+      ]);
+    }
     job.completedSteps += 1;
     broadcastJobEvent(job, "progress");
 
     // Step 2: Parallel song clips via persistent compiled worker pool
-    // Includes automatic NVENC session-limit fallback (e.g. older GeForce GPUs capped at 2-3 sessions).
+    // Includes automatic HW session-limit stepdown (4 -> 2 -> 1) and libx264 fallback
+    // for NVENC / AMD AMF / Intel QSV / Windows MediaFoundation driver constraints.
     job.phase = "clips";
     const { runClipWorkerPool } = await loadRenderPoolModule();
     const itemByOrder = new Map(items.map((it) => [it.orderIndex, it]));
@@ -892,9 +931,9 @@ async function executeRenderJob(job, opts) {
           orderIndices: remainingOrders,
           concurrency: activeConcurrency,
           preset,
-          encoder: job.encoder,
+          encoder: activeEncoder,
           ffmpegThreads: activeFfmpegThreads,
-          env: { B50_VIDEO_ENCODER: job.encoder },
+          env: { B50_VIDEO_ENCODER: activeEncoder },
           signal: job.abortController.signal,
           onLog: (workerIdx, line) => {
             appendJobLog(job, `[w${workerIdx + 1}] ${line}`);
@@ -916,24 +955,32 @@ async function executeRenderJob(job, opts) {
       } catch (poolErr) {
         if (job.cancelled) throw poolErr;
         const msg = poolErr instanceof Error ? poolErr.message : String(poolErr);
-        const isNvencSessionLimit =
-          job.encoder === "h264_nvenc" &&
-          activeConcurrency > 1 &&
-          /nvenc|openencodesession|nv_enc_err|out of memory|too many concurrent sessions|cannot init cuda|incompatible client key/i.test(
-            msg,
-          );
-        if (!isNvencSessionLimit) {
+        const isHwEncoderLimit = activeEncoder !== "libx264" && HW_ENCODER_ERR_RE.test(msg);
+        if (!isHwEncoderLimit) {
           throw poolErr;
         }
-        const nextConcurrency = activeConcurrency > 2 ? 2 : 1;
-        appendJobLog(
-          job,
-          `[nvenc] Session/VRAM limit detected at concurrency=${activeConcurrency}; retrying remaining clips at concurrency=${nextConcurrency}...`,
-        );
-        activeConcurrency = nextConcurrency;
-        job.concurrency = nextConcurrency;
-        job.currentTask = `NVENC session limit reached — retrying at concurrency=${nextConcurrency}...`;
-        broadcastJobEvent(job, "progress");
+        if (activeConcurrency > 1) {
+          const nextConcurrency = activeConcurrency > 2 ? 2 : 1;
+          appendJobLog(
+            job,
+            `[encoder] ${activeEncoder} session/driver limit at concurrency=${activeConcurrency}; retrying remaining clips at concurrency=${nextConcurrency}...`,
+          );
+          activeConcurrency = nextConcurrency;
+          job.concurrency = nextConcurrency;
+          job.currentTask = `${activeEncoder} session limit — retrying at concurrency=${nextConcurrency}...`;
+          broadcastJobEvent(job, "progress");
+        } else {
+          appendJobLog(
+            job,
+            `[encoder] ${activeEncoder} failed at concurrency=1; falling back remaining clips to CPU (libx264, concurrency=${cpuFallbackConcurrency})...`,
+          );
+          activeEncoder = "libx264";
+          job.encoder = "libx264";
+          activeConcurrency = cpuFallbackConcurrency;
+          job.concurrency = cpuFallbackConcurrency;
+          job.currentTask = `Hardware encoder unavailable — falling back to CPU (libx264)...`;
+          broadcastJobEvent(job, "progress");
+        }
       }
     }
 

@@ -3,8 +3,11 @@ import { execFileSync } from "node:child_process";
 export type VideoEncoderId =
   | "libx264"
   | "h264_nvenc"
-  | "h264_videotoolbox"
+  | "h264_amf"
   | "h264_qsv"
+  | "h264_mf"
+  | "h264_videotoolbox"
+  | "h264_vaapi"
   | "auto";
 
 export type ResolvedVideoEncoder = Exclude<VideoEncoderId, "auto">;
@@ -48,17 +51,31 @@ export function normalizeVideoEncoder(raw?: string | null): VideoEncoderId {
       return "auto";
     case "nvenc":
     case "cuda":
+    case "nvidia":
     case "h264_nvenc":
       return "h264_nvenc";
+    case "amf":
+    case "amd":
+    case "radeon":
+    case "h264_amf":
+      return "h264_amf";
+    case "qsv":
+    case "intel":
+    case "h264_qsv":
+      return "h264_qsv";
+    case "mf":
+    case "mediafoundation":
+    case "windows":
+    case "h264_mf":
+      return "h264_mf";
     case "videotoolbox":
     case "vt":
     case "apple":
     case "h264_videotoolbox":
       return "h264_videotoolbox";
-    case "qsv":
-    case "intel":
-    case "h264_qsv":
-      return "h264_qsv";
+    case "vaapi":
+    case "h264_vaapi":
+      return "h264_vaapi";
     case "none":
     case "cpu":
     case "software":
@@ -66,6 +83,103 @@ export function normalizeVideoEncoder(raw?: string | null): VideoEncoderId {
     case "libx264":
     default:
       return "libx264";
+  }
+}
+
+function buildArgsForResolvedEncoder(
+  encoder: ResolvedVideoEncoder,
+  opts?: { preset?: string; ffmpegThreads?: number },
+): string[] {
+  const preset = opts?.preset || "veryfast";
+
+  switch (encoder) {
+    case "h264_nvenc":
+      return [
+        "-c:v",
+        "h264_nvenc",
+        "-preset",
+        "p2",
+        "-rc",
+        "vbr",
+        "-cq",
+        "20",
+        "-b:v",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+      ];
+    case "h264_amf":
+      return [
+        "-c:v",
+        "h264_amf",
+        "-usage",
+        "transcoding",
+        "-quality",
+        "balanced",
+        "-rc",
+        "cqp",
+        "-qp_i",
+        "20",
+        "-qp_p",
+        "22",
+        "-pix_fmt",
+        "yuv420p",
+      ];
+    case "h264_qsv":
+      return [
+        "-c:v",
+        "h264_qsv",
+        "-preset",
+        "veryfast",
+        "-global_quality",
+        "22",
+        "-pix_fmt",
+        "nv12",
+      ];
+    case "h264_mf":
+      // Force hardware MediaFoundation MFT (`-hw_encoding 1`) so CPU-only hosts fall back to libx264
+      // instead of Microsoft's slow software MFT. Hardware MFTs require `nv12` input (encoded H.264
+      // bitstream remains standard 8-bit 4:2:0 `yuv420p`).
+      return [
+        "-c:v",
+        "h264_mf",
+        "-hw_encoding",
+        "1",
+        "-rate_control",
+        "quality",
+        "-quality",
+        "75",
+        "-pix_fmt",
+        "nv12",
+      ];
+    case "h264_videotoolbox":
+      return [
+        "-c:v",
+        "h264_videotoolbox",
+        "-q:v",
+        "65",
+        "-realtime",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-allow_sw",
+        "1",
+      ];
+    case "h264_vaapi":
+      return ["-c:v", "h264_vaapi", "-qp", "20"];
+    case "libx264":
+    default:
+      return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        ...(opts?.ffmpegThreads ? ["-threads", String(opts.ffmpegThreads)] : []),
+      ];
   }
 }
 
@@ -83,10 +197,7 @@ function testEncoderUsable(encoder: ResolvedVideoEncoder): boolean {
         "color=c=black:s=256x256:d=0.04",
         "-frames:v",
         "1",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:v",
-        encoder,
+        ...buildArgsForResolvedEncoder(encoder),
         "-f",
         "null",
         "-",
@@ -111,7 +222,9 @@ export function resolveVideoEncoder(requested?: string | null): ResolvedVideoEnc
   const candidates: ResolvedVideoEncoder[] =
     process.platform === "darwin"
       ? ["h264_videotoolbox", "libx264"]
-      : ["h264_nvenc", "h264_qsv", "libx264"];
+      : process.platform === "win32"
+        ? ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"]
+        : ["h264_nvenc", "h264_vaapi", "h264_qsv", "libx264"];
 
   for (const enc of candidates) {
     if (enc === "libx264" || testEncoderUsable(enc)) {
@@ -123,6 +236,8 @@ export function resolveVideoEncoder(requested?: string | null): ResolvedVideoEnc
   return "libx264";
 }
 
+export const resolveEncoder = resolveVideoEncoder;
+
 /**
  * Builds FFmpeg output video codec arguments for the resolved encoder.
  */
@@ -132,72 +247,11 @@ export function buildVideoEncoderArgs(opts: {
   ffmpegThreads?: number;
 }): { encoder: ResolvedVideoEncoder; args: string[] } {
   const encoder = resolveVideoEncoder(opts.encoder);
-  const preset = opts.preset || "veryfast";
-
-  switch (encoder) {
-    case "h264_nvenc":
-      return {
-        encoder,
-        args: [
-          "-c:v",
-          "h264_nvenc",
-          "-preset",
-          "p2",
-          "-rc",
-          "vbr",
-          "-cq",
-          "20",
-          "-b:v",
-          "0",
-          "-pix_fmt",
-          "yuv420p",
-        ],
-      };
-    case "h264_videotoolbox":
-      return {
-        encoder,
-        args: [
-          "-c:v",
-          "h264_videotoolbox",
-          "-q:v",
-          "65",
-          "-realtime",
-          "0",
-          "-pix_fmt",
-          "yuv420p",
-          "-allow_sw",
-          "1",
-        ],
-      };
-    case "h264_qsv":
-      return {
-        encoder,
-        args: [
-          "-c:v",
-          "h264_qsv",
-          "-preset",
-          "veryfast",
-          "-global_quality",
-          "22",
-          "-pix_fmt",
-          "yuv420p",
-        ],
-      };
-    case "libx264":
-    default:
-      return {
-        encoder: "libx264",
-        args: [
-          "-c:v",
-          "libx264",
-          "-preset",
-          preset,
-          "-crf",
-          "20",
-          "-pix_fmt",
-          "yuv420p",
-          ...(opts.ffmpegThreads ? ["-threads", String(opts.ffmpegThreads)] : []),
-        ],
-      };
-  }
+  return {
+    encoder,
+    args: buildArgsForResolvedEncoder(encoder, {
+      preset: opts.preset,
+      ffmpegThreads: opts.ffmpegThreads,
+    }),
+  };
 }
