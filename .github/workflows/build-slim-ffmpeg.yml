@@ -18,7 +18,7 @@ on:
       release_tag:
         description: "GitHub Release tag to publish ffmpeg-slim-win64.exe"
         required: false
-        default: "ffmpeg-slim-v2"
+        default: "ffmpeg-slim-v3"
 
 permissions:
   contents: write
@@ -32,7 +32,7 @@ jobs:
       FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.6' }}
       NV_HEADERS_TAG: ${{ inputs.nv_codec_headers_tag || 'n12.1.14.0' }}
       AMF_TAG: ${{ inputs.amf_tag || 'v1.4.36' }}
-      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v2' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v3' }}
 
     steps:
       - name: Checkout repository
@@ -152,7 +152,7 @@ jobs:
             --enable-encoder=libx264,h264_nvenc,h264_amf,h264_mf,aac,pcm_f32le,wrapped_avframe \
             --enable-parser=mpegaudio,aac,h264 \
             --enable-bsf=aac_adtstoasc,h264_mp4toannexb,extract_extradata,null \
-            --enable-filter=color,format,scale,overlay,loop,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink,copy,acopy,fps,setpts,asetpts,trim,atrim
+            --enable-filter=color,format,scale,overlay,loop,xfade,aresample,aformat,null,anull,buffer,buffersink,abuffer,abuffersink,copy,acopy,fps,setpts,asetpts,trim,atrim
 
           # Verify required components are actually enabled before compiling
           for sym in \
@@ -178,6 +178,7 @@ jobs:
             CONFIG_SCALE_FILTER \
             CONFIG_OVERLAY_FILTER \
             CONFIG_LOOP_FILTER \
+            CONFIG_XFADE_FILTER \
             CONFIG_ARESAMPLE_FILTER \
             HAVE_W32THREADS; do
             if ! grep -Eq "^#define ${sym} 1$" config_components.h config.h; then
@@ -256,7 +257,7 @@ jobs:
       FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.6' }}
       NV_HEADERS_TAG: ${{ inputs.nv_codec_headers_tag || 'n12.1.14.0' }}
       AMF_TAG: ${{ inputs.amf_tag || 'v1.4.36' }}
-      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v2' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-slim-v3' }}
 
     steps:
       - name: Download built artifact
@@ -296,12 +297,12 @@ jobs:
 
             $flt = (& $bin -hide_banner -filters 2>&1) -join "`n"
             if ($LASTEXITCODE -ne 0) { throw "-filters failed ($LASTEXITCODE)" }
-            foreach ($req in @("overlay", "loop", "format", "color", "scale", "aresample")) {
+            foreach ($req in @("overlay", "loop", "xfade", "format", "color", "scale", "aresample")) {
               if ($flt -notmatch "\b$req\b") {
                 throw "Missing required filter in -filters output: $req"
               }
             }
-            Write-Host "PASS -filters: overlay, loop, format, color, scale, aresample"
+            Write-Host "PASS -filters: overlay, loop, xfade, format, color, scale, aresample"
 
             # Verify lavfi 1-frame libx264 null probe
             & $bin -hide_banner -loglevel error -f lavfi -i "color=c=black:s=256x256:d=0.05" -frames:v 1 -pix_fmt yuv420p -c:v libx264 -f null -
@@ -322,6 +323,19 @@ jobs:
             $mp4Len = (Get-Item $outMp4).Length
             if ($mp4Len -lt 1000) { throw "ROI smoke MP4 too small: $mp4Len bytes" }
             Write-Host "PASS ROI overlay+loop filter_complex -> mp4 ($mp4Len bytes)"
+
+            # Verify Smart Seam-Only Crossfade (xfade=transition=fade) end-to-end
+            $seamMp4 = Join-Path $tmp "xfade_smoke.mp4"
+            $xfc = "[0:v]trim=duration=0.200000,setpts=PTS-STARTPTS[a];[1:v]trim=duration=0.200000,setpts=PTS-STARTPTS[b];[a][b]xfade=transition=fade:duration=0.200000:offset=0[v]"
+            & $bin -y -hide_banner -loglevel error `
+              -f lavfi -i "color=c=#111827:s=256x256:r=30:d=0.4" `
+              -f lavfi -i "color=c=#38bdf8:s=256x256:r=30:d=0.4" `
+              -filter_complex $xfc `
+              -map "[v]" -frames:v 6 -c:v libx264 -preset veryfast -crf 20 -bf 0 -pix_fmt yuv420p -video_track_timescale 15360 -an $seamMp4
+            if ($LASTEXITCODE -ne 0) { throw "xfade smoke test failed ($LASTEXITCODE)" }
+            $seamLen = (Get-Item $seamMp4).Length
+            if ($seamLen -lt 1000) { throw "xfade smoke MP4 too small: $seamLen bytes" }
+            Write-Host "PASS xfade=transition=fade seam -> mp4 ($seamLen bytes)"
             Remove-Item -Recurse -Force $tmp
           } finally {
             $env:PATH = $origPath
@@ -349,7 +363,7 @@ jobs:
           - **libx264**: stable (8-bit, win32thread, static)
           - **Size**: $mib MiB ($bytes bytes)
           - **Encoders**: ``libx264``, ``h264_nvenc``, ``h264_amf``, ``h264_mf``, ``aac``, ``pcm_f32le``
-          - **ROI Compositing Filters**: ``overlay``, ``loop``, ``format``, ``color``, ``scale``, ``aresample``
+          - **ROI & Transition Filters**: ``overlay``, ``loop``, ``xfade``, ``format``, ``color``, ``scale``, ``aresample``
           - **Runtime DLLs**: Windows system DLLs only ($dllList) — zero MinGW/pthread DLLs
           "@
 
@@ -362,10 +376,11 @@ jobs:
           if ($releaseExists) {
             gh release upload "$($env:RELEASE_TAG)" $bin $sha -R "$($env:GITHUB_REPOSITORY)" --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
-            gh release edit "$($env:RELEASE_TAG)" -R "$($env:GITHUB_REPOSITORY)" --notes $notes
+            gh release edit "$($env:RELEASE_TAG)" -R "$($env:GITHUB_REPOSITORY)" --prerelease --latest=false --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
           } else {
             gh release create "$($env:RELEASE_TAG)" $bin $sha -R "$($env:GITHUB_REPOSITORY)" `
+              --prerelease --latest=false `
               --title "Slim Static FFmpeg Win64 ($($env:RELEASE_TAG))" `
               --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
