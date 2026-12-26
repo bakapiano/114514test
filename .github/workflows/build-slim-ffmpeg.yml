@@ -324,12 +324,17 @@ jobs:
             if ($mp4Len -lt 1000) { throw "ROI smoke MP4 too small: $mp4Len bytes" }
             Write-Host "PASS ROI overlay+loop filter_complex -> mp4 ($mp4Len bytes)"
 
-            # Verify Smart Seam-Only Crossfade (xfade=transition=fade) end-to-end
+            # Verify Smart Seam-Only Crossfade (xfade=transition=fade) end-to-end on real CFR MP4 clips
+            $clipA = Join-Path $tmp "clip_a.mp4"
+            $clipB = Join-Path $tmp "clip_b.mp4"
+            & $bin -y -hide_banner -loglevel error -f lavfi -i "color=c=#111827:s=256x256:r=30:d=0.4" -c:v libx264 -preset veryfast -crf 20 -bf 0 -pix_fmt yuv420p -video_track_timescale 15360 -an $clipA
+            if ($LASTEXITCODE -ne 0) { throw "xfade clipA encode failed ($LASTEXITCODE)" }
+            & $bin -y -hide_banner -loglevel error -f lavfi -i "color=c=#38bdf8:s=256x256:r=30:d=0.4" -c:v libx264 -preset veryfast -crf 20 -bf 0 -pix_fmt yuv420p -video_track_timescale 15360 -an $clipB
+            if ($LASTEXITCODE -ne 0) { throw "xfade clipB encode failed ($LASTEXITCODE)" }
             $seamMp4 = Join-Path $tmp "xfade_smoke.mp4"
             $xfc = "[0:v]trim=duration=0.200000,setpts=PTS-STARTPTS[a];[1:v]trim=duration=0.200000,setpts=PTS-STARTPTS[b];[a][b]xfade=transition=fade:duration=0.200000:offset=0[v]"
             & $bin -y -hide_banner -loglevel error `
-              -f lavfi -i "color=c=#111827:s=256x256:r=30:d=0.4" `
-              -f lavfi -i "color=c=#38bdf8:s=256x256:r=30:d=0.4" `
+              -ss 0.200000 -i $clipA -i $clipB `
               -filter_complex $xfc `
               -map "[v]" -frames:v 6 -c:v libx264 -preset veryfast -crf 20 -bf 0 -pix_fmt yuv420p -video_track_timescale 15360 -an $seamMp4
             if ($LASTEXITCODE -ne 0) { throw "xfade smoke test failed ($LASTEXITCODE)" }
