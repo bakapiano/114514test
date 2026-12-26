@@ -92,6 +92,18 @@ export interface CloudJobView {
   expiresAt: string | null;
 }
 
+export type PreviewAudioJobStatus = "queued" | "running" | "ready" | "failed";
+
+export interface PreviewAudioJobRow {
+  lxns_music_id: number;
+  status: PreviewAudioJobStatus;
+  size_bytes: number | null;
+  error: string | null;
+  requested_at: string;
+  updated_at: string;
+  attempts: number;
+}
+
 export interface CloudQueueEtaSummary {
   estimatedQueueWaitSec: number;
   secPerSong1080p60: number;
@@ -295,6 +307,17 @@ export class CloudDb {
       );
       CREATE INDEX IF NOT EXISTS idx_cloud_ledger_created ON cloud_download_ledger(created_at);
       CREATE INDEX IF NOT EXISTS idx_cloud_ledger_job ON cloud_download_ledger(job_id);
+
+      CREATE TABLE IF NOT EXISTS preview_audio_jobs (
+        lxns_music_id INTEGER PRIMARY KEY,
+        status TEXT NOT NULL,
+        size_bytes INTEGER,
+        error TEXT,
+        requested_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_preview_audio_status_req ON preview_audio_jobs(status, requested_at);
     `);
 
     // Backward-compatible column migrations for existing production DBs
@@ -1089,6 +1112,134 @@ export class CloudDb {
         job: updated,
         remainingDownloads: Math.max(0, updated.max_downloads - updated.download_count),
       };
+    });
+  }
+
+  // ---- Preview Audio Lazy Transcode Queue ----
+
+  getPreviewAudioJob(lxnsMusicId: number): PreviewAudioJobRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM preview_audio_jobs WHERE lxns_music_id = ?`)
+      .get(lxnsMusicId) as PreviewAudioJobRow | undefined;
+    return row ?? null;
+  }
+
+  requestPreviewAudioWarm(
+    lxnsMusicId: number,
+    now = Date.now(),
+    failedCooldownMs = 10 * 60 * 1000,
+  ): { status: PreviewAudioJobStatus; enqueued: boolean } {
+    const nowIso = new Date(now).toISOString();
+    return this.runTransaction(() => {
+      const existing = this.getPreviewAudioJob(lxnsMusicId);
+      if (existing) {
+        if (
+          existing.status === "ready" ||
+          existing.status === "queued" ||
+          existing.status === "running"
+        ) {
+          return { status: existing.status, enqueued: false };
+        }
+        // status === "failed": enforce 10-min retry cooldown
+        const updatedMs = Date.parse(existing.updated_at);
+        if (Number.isFinite(updatedMs) && now - updatedMs < failedCooldownMs) {
+          return { status: "failed", enqueued: false };
+        }
+        this.db
+          .prepare(
+            `UPDATE preview_audio_jobs
+             SET status = 'queued', error = NULL, requested_at = ?, updated_at = ?
+             WHERE lxns_music_id = ?`,
+          )
+          .run(nowIso, nowIso, lxnsMusicId);
+        return { status: "queued", enqueued: true };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO preview_audio_jobs
+            (lxns_music_id, status, size_bytes, error, requested_at, updated_at, attempts)
+           VALUES (?, 'queued', NULL, NULL, ?, ?, 0)`,
+        )
+        .run(lxnsMusicId, nowIso, nowIso);
+      return { status: "queued", enqueued: true };
+    });
+  }
+
+  claimNextPreviewAudioJob(
+    now = Date.now(),
+    staleRunningMs = 5 * 60 * 1000,
+  ): { lxnsMusicId: number; attempts: number } | null {
+    const nowIso = new Date(now).toISOString();
+    const staleCutoffIso = new Date(now - staleRunningMs).toISOString();
+    return this.runTransaction(() => {
+      // Recover stale running audio jobs (worker crashed mid-transcode)
+      this.db
+        .prepare(
+          `UPDATE preview_audio_jobs
+           SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
+               error = CASE WHEN attempts >= 3 THEN 'audio transcode timed out' ELSE error END,
+               updated_at = ?
+           WHERE status = 'running' AND updated_at < ?`,
+        )
+        .run(nowIso, staleCutoffIso);
+
+      const next = this.db
+        .prepare(
+          `SELECT * FROM preview_audio_jobs
+           WHERE status = 'queued'
+           ORDER BY requested_at ASC, lxns_music_id ASC
+           LIMIT 1`,
+        )
+        .get() as PreviewAudioJobRow | undefined;
+      if (!next) return null;
+
+      const nextAttempts = (next.attempts ?? 0) + 1;
+      this.db
+        .prepare(
+          `UPDATE preview_audio_jobs
+           SET status = 'running', attempts = ?, updated_at = ?
+           WHERE lxns_music_id = ? AND status = 'queued'`,
+        )
+        .run(nextAttempts, nowIso, next.lxns_music_id);
+
+      return { lxnsMusicId: next.lxns_music_id, attempts: nextAttempts };
+    });
+  }
+
+  completePreviewAudioJob(
+    lxnsMusicId: number,
+    data: {
+      status: "ready" | "failed";
+      sizeBytes?: number | null;
+      error?: string | null;
+    },
+    now = Date.now(),
+  ): PreviewAudioJobRow {
+    const nowIso = new Date(now).toISOString();
+    const sizeBytes =
+      typeof data.sizeBytes === "number" && Number.isFinite(data.sizeBytes) && data.sizeBytes >= 0
+        ? Math.floor(data.sizeBytes)
+        : null;
+    const errorText =
+      data.status === "failed"
+        ? String(data.error || "preview audio transcode failed").slice(0, 400)
+        : null;
+
+    return this.runTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO preview_audio_jobs
+            (lxns_music_id, status, size_bytes, error, requested_at, updated_at, attempts)
+           VALUES (?, ?, ?, ?, ?, ?, 1)
+           ON CONFLICT(lxns_music_id) DO UPDATE SET
+             status = excluded.status,
+             size_bytes = COALESCE(excluded.size_bytes, preview_audio_jobs.size_bytes),
+             error = excluded.error,
+             updated_at = excluded.updated_at`,
+        )
+        .run(lxnsMusicId, data.status, sizeBytes, errorText, nowIso, nowIso);
+      return this.getPreviewAudioJob(lxnsMusicId)!;
     });
   }
 

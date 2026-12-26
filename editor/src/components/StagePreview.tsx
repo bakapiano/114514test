@@ -36,14 +36,12 @@ import {
 import type { SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
-  WebAudioMusicPlayer,
+  DualModeAudioPlayer,
   acquireSharedAudioManager,
   getActiveWebAudioMusicSourceCount,
   getAudioContextOutputTime,
-  getCachedMusicAudioBuffer,
   getSharedAudioContext,
   loadCoverImageCached,
-  loadMusicAudioBuffer,
   loadSimaiCached,
   resetSharedAudioManager,
   updateSharedAudioManagerVolume,
@@ -67,7 +65,7 @@ declare global {
       activeMusicSources: number;
       playSessionId: number;
       commitCount: number;
-      clockSource: "webaudio" | "raf";
+      clockSource: "m4a-streaming" | "webaudio" | "raf";
     };
   }
 }
@@ -117,13 +115,13 @@ export const StagePreview = memo(function StagePreview({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
-  const musicPlayerRef = useRef<WebAudioMusicPlayer | null>(null);
+  const musicPlayerRef = useRef<DualModeAudioPlayer | null>(null);
   const preparedEventsRef = useRef<PreparedAudioEvent[]>([]);
   const coverImgRef = useRef<HTMLImageElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
 
   if (!musicPlayerRef.current) {
-    musicPlayerRef.current = new WebAudioMusicPlayer();
+    musicPlayerRef.current = new DualModeAudioPlayer();
   }
 
   const [chart, setChart] = useState<Chart | null>(null);
@@ -149,7 +147,7 @@ export const StagePreview = memo(function StagePreview({
   const commitCountRef = useRef(0);
   const liveChartMsRef = useRef(0);
   const liveMusicTimeRef = useRef(0);
-  const clockSourceRef = useRef<"webaudio" | "raf">("raf");
+  const clockSourceRef = useRef<"m4a-streaming" | "webaudio" | "raf">("raf");
 
   const musicOffsetMs = data.settings.musicOffsetMs ?? 0;
   const musicOffsetMsRef = useRef(musicOffsetMs);
@@ -230,8 +228,8 @@ export const StagePreview = memo(function StagePreview({
     let cancelled = false;
     const prefetchAc = new AbortController();
 
-    // Background fetch & decode sample-accurate AudioBuffer via b50-cdn (aborted immediately on rapid song switch!)
-    void loadMusicAudioBuffer(activeEntry.lxnsMusicId, prefetchAc.signal);
+    // Dual-Mode prepare: lightweight M4A metadata preload if ready, or warm + MP3 AudioBuffer prefetch on 404
+    void musicPlayerRef.current?.prepare(adapter, activeEntry.lxnsMusicId, prefetchAc.signal);
 
     loadCoverImageCached(adapter, activeEntry.lxnsMusicId, activeEntry.musicId).then((img) => {
       if (!cancelled) {
@@ -570,31 +568,30 @@ export const StagePreview = memo(function StagePreview({
         hitSoundsReady = acquired.ready;
       }
 
-      // Sample-accurate Web Audio AudioBufferSourceNode playback (0.0ms VBR seek drift!)
-      let audioBuffer = getCachedMusicAudioBuffer(activeEntry.lxnsMusicId);
-      if (!audioBuffer) {
-        setIsBuffering(true);
-        audioBuffer = await loadMusicAudioBuffer(activeEntry.lxnsMusicId, ac.signal);
-        if (!isCurrent()) return;
-      }
-
+      // Dual-Mode Playback: fast +faststart M4A HTTP 206 Range streaming -> seamless MP3 WebAudio fallback
       let audioStarted = false;
+      let activeMode: "m4a-streaming" | "webaudio" | "raf" = "raf";
       const targetMusicSec = calcMusicSec(initialChartMs);
       liveMusicTimeRef.current = targetMusicSec;
 
-      if (audioBuffer && isCurrent()) {
-        audioStarted = await player.startAt(audioBuffer, targetMusicSec, {
+      if (isCurrent()) {
+        setIsBuffering(true);
+        const startRes = await player.startAt(adapter, activeEntry.lxnsMusicId, targetMusicSec, {
           volume: musicVolRef.current,
           fadeInSec: 0.015,
+          signal: ac.signal,
         });
         if (!isCurrent()) {
           player.stop(true);
           return;
         }
+        audioStarted = startRes.started;
+        activeMode =
+          startRes.started && startRes.mode !== "none" ? startRes.mode : "raf";
       }
 
       setIsBuffering(false);
-      clockSourceRef.current = audioStarted ? "webaudio" : "raf";
+      clockSourceRef.current = activeMode;
 
       if (sfxEnabled && activeAudioMgr && hitSoundsReady) {
         activeAudioMgr.reset(initialChartMs, true);
@@ -603,6 +600,7 @@ export const StagePreview = memo(function StagePreview({
       const audioCtx = getSharedAudioContext();
       let lastOffset = startOffset;
       let fallbackWallStart = performance.now() - startOffset * 1000;
+      let loopRestarting = false;
 
       const tick = (now: number) => {
         if (!isCurrent()) return;
@@ -610,24 +608,27 @@ export const StagePreview = memo(function StagePreview({
         const outputTime = getAudioContextOutputTime(audioCtx);
         let offsetSec: number;
 
-        if (audioStarted && player.isPlaying) {
+        if (audioStarted && player.isPlaying && !loopRestarting) {
           if (player.isAudibleAt(outputTime)) {
-            const musicSec = player.getMusicTimeSec(outputTime);
+            const { musicSec, jumped } = player.sampleClock(outputTime);
             liveMusicTimeRef.current = musicSec;
             const currentChartMs = calcChartMs(musicSec);
+            if (jumped && sfxEnabled && activeAudioMgr && hitSoundsReady) {
+              activeAudioMgr.reset(currentChartMs, true);
+            }
             const rawOffset = (currentChartMs - clipWindow.startChartMs) / 1000;
-            // Strictly monotonic within clip (prevents micro-jitter snapbacks)
-            offsetSec = Math.max(lastOffset, rawOffset);
+            offsetSec = jumped ? Math.max(0, rawOffset) : Math.max(lastOffset, rawOffset);
           } else {
-            // Exact Lxns three-state handoff: hold playhead cleanly during 25ms hardware lead-in!
             offsetSec = lastOffset;
           }
+        } else if (loopRestarting) {
+          offsetSec = 0;
         } else {
           offsetSec = Math.max(lastOffset, (now - fallbackWallStart) / 1000);
           liveMusicTimeRef.current = calcMusicSec(clipWindow.startChartMs + offsetSec * 1000);
         }
 
-        if (offsetSec >= clipDurationSec) {
+        if (offsetSec >= clipDurationSec && !loopRestarting) {
           offsetSec = 0;
           lastOffset = 0;
           fallbackWallStart = now;
@@ -638,13 +639,26 @@ export const StagePreview = memo(function StagePreview({
           if (activeAudioMgr && hitSoundsReady) {
             activeAudioMgr.reset(loopChartMs, true);
           }
-          if (audioBuffer) {
-            void player.startAt(audioBuffer, loopMusicSec, {
-              volume: musicVolRef.current,
-              fadeInSec: 0.015,
-            });
+          if (audioStarted) {
+            loopRestarting = true;
+            void player
+              .startAt(adapter, activeEntry.lxnsMusicId, loopMusicSec, {
+                volume: musicVolRef.current,
+                fadeInSec: 0.015,
+                signal: ac.signal,
+              })
+              .then((res) => {
+                if (!isCurrent()) return;
+                audioStarted = res.started;
+                clockSourceRef.current =
+                  res.started && res.mode !== "none" ? res.mode : "raf";
+                loopRestarting = false;
+                if (activeAudioMgr && hitSoundsReady) {
+                  activeAudioMgr.reset(loopChartMs, true);
+                }
+              });
           }
-        } else {
+        } else if (!loopRestarting) {
           lastOffset = Math.max(0, offsetSec);
         }
 
@@ -681,6 +695,7 @@ export const StagePreview = memo(function StagePreview({
       resetSharedAudioManager(undefined);
     };
   }, [
+    adapter,
     isPlaying,
     dragStartSec,
     activeEntry?.lxnsChartId,

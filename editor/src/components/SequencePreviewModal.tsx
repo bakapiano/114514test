@@ -37,15 +37,13 @@ import {
 import type { SkinDrawableImage, SkinLoadedAssets, SkinManifest } from "@skin-types";
 import type { StudioAdapter } from "../adapter";
 import {
-  WebAudioMusicPlayer,
+  DualModeAudioPlayer,
   acquireSharedAudioManager,
   getActiveWebAudioMusicSourceCount,
   getAudioContextOutputTime,
   getCachedCoverImage,
-  getCachedMusicAudioBuffer,
   getSharedAudioContext,
   loadCoverImageCached,
-  loadMusicAudioBuffer,
   loadParsedChartCached,
   resetSharedAudioManager,
   type ParsedChartBundle,
@@ -126,10 +124,10 @@ export function SequencePreviewModal({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MainRenderer | null>(null);
-  const musicPlayerRef = useRef<WebAudioMusicPlayer | null>(null);
+  const musicPlayerRef = useRef<DualModeAudioPlayer | null>(null);
 
   if (!musicPlayerRef.current) {
-    musicPlayerRef.current = new WebAudioMusicPlayer();
+    musicPlayerRef.current = new DualModeAudioPlayer();
   }
 
   const transitionIdRef = useRef(0);
@@ -302,7 +300,7 @@ export function SequencePreviewModal({
     };
   }, [adapter, currentItem?.kind, data.b15, data.b35]);
 
-  // Smart lookahead preloader: prefetches & decodes next song's chart + cover + AudioBuffer (aborted on skip!)
+  // Smart lookahead preloader: prefetches next song's chart + cover + Dual-Mode audio (aborted on skip!)
   useEffect(() => {
     const nextItem = items[safeIndex + 1];
     if (!nextItem || nextItem.kind !== "song") {
@@ -316,7 +314,7 @@ export function SequencePreviewModal({
     Promise.all([
       loadParsedChartCached(nextItem.entry.lxnsChartId, nextItem.entry.chartIndex),
       loadCoverImageCached(adapter, nextItem.entry.lxnsMusicId, nextItem.entry.musicId),
-      loadMusicAudioBuffer(nextItem.entry.lxnsMusicId, ac.signal),
+      musicPlayerRef.current?.prepare(adapter, nextItem.entry.lxnsMusicId, ac.signal),
     ]).then(() => {
       if (!cancelled) {
         setNextPrefetchState(`下一首已就绪：${nextItem.entry.title}`);
@@ -547,25 +545,21 @@ export function SequencePreviewModal({
       const startOffset = Math.max(0, Math.min(currentDurSec - 0.05, itemOffsetRef.current));
       let bundle: ParsedChartBundle | null = null;
       let cover: HTMLImageElement | null = null;
-      let audioBuffer: AudioBuffer | null = null;
 
       if (currentItem.kind === "song") {
-        const cachedBuf = getCachedMusicAudioBuffer(currentItem.entry.lxnsMusicId);
-        if (!cachedBuf) setIsPreparing(true);
+        setIsPreparing(true);
         setLoadingMsg("加载谱面与音频...");
         cover = getCachedCoverImage(currentItem.entry.lxnsMusicId);
         drawBackdropRef.current(currentItem, cover);
         drawFrameRef.current(currentItem, currentDurSec, startOffset, null, null, 0);
 
-        const [loadedBundle, loadedCover, loadedBuf] = await Promise.all([
+        const [loadedBundle, loadedCover] = await Promise.all([
           loadParsedChartCached(currentItem.entry.lxnsChartId, currentItem.entry.chartIndex),
           loadCoverImageCached(adapter, currentItem.entry.lxnsMusicId, currentItem.entry.musicId),
-          loadMusicAudioBuffer(currentItem.entry.lxnsMusicId, ac.signal),
         ]);
         if (!isStillValid()) return;
         bundle = loadedBundle;
         cover = loadedCover;
-        audioBuffer = loadedBuf;
         activeBundleRef.current = bundle;
         activeCoverRef.current = cover;
         setLoadingMsg(bundle ? "" : "暂无在线谱面（曲绘降级）");
@@ -633,15 +627,17 @@ export function SequencePreviewModal({
           hitSoundsReady = acquired.ready;
         }
 
-        if (audioBuffer && isStillValid()) {
+        if (isStillValid()) {
           const seekMusicSec = musicStartSec + startOffset;
           liveMusicTimeRef.current = seekMusicSec;
-          audioStarted = await player.startAt(audioBuffer, seekMusicSec, {
+          const startRes = await player.startAt(adapter, currentItem.entry.lxnsMusicId, seekMusicSec, {
             volume: baseMusicVol,
             fadeInSec: startOffset < fadeSec ? fadeSec : 0.015,
             fadeOutSec: fadeSec,
             clipDurationSec: Math.max(0.2, currentDurSec - startOffset),
+            signal: ac.signal,
           });
+          audioStarted = startRes.started;
           if (!isStillValid()) {
             player.stop(true);
             return;
@@ -667,13 +663,16 @@ export function SequencePreviewModal({
 
         if (currentItem.kind === "song" && audioStarted && player.isPlaying) {
           if (player.isAudibleAt(outputTime)) {
-            const musicSec = player.getMusicTimeSec(outputTime);
+            const { musicSec, jumped } = player.sampleClock(outputTime);
             liveMusicTimeRef.current = musicSec;
             const rawChartMs = clipWin
               ? musicSecToChartMs(musicSec, leadInMs, firstMs, clipWin.musicOffsetMs)
               : startChartMs + (musicSec - musicStartSec) * 1000;
+            if (jumped && sfxEnabled && activeAudioMgr && hitSoundsReady) {
+              activeAudioMgr.reset(rawChartMs, true);
+            }
             const rawOffset = (rawChartMs - startChartMs) / 1000;
-            offsetSec = Math.max(lastOffset, rawOffset);
+            offsetSec = jumped ? Math.max(0, rawOffset) : Math.max(lastOffset, rawOffset);
           } else {
             offsetSec = lastOffset;
           }

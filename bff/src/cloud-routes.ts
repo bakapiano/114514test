@@ -19,6 +19,8 @@ const MAX_SNAPSHOT_JSON_BYTES = 512 * 1024;
 const MAX_SKIN_ZIP_BYTES = 15 * 1024 * 1024;
 const MAX_WORKER_JSON_BYTES = 256 * 1024;
 const SSE_PING_INTERVAL_MS = 15_000;
+const PREVIEW_AUDIO_WARM_WINDOW_MS = 60_000;
+const PREVIEW_AUDIO_WARM_MAX_PER_IP = 30;
 
 export interface CloudRoutesDeps {
   db: CloudDb;
@@ -114,9 +116,30 @@ function writeSseEvent(res: ServerResponse, event: string, data: unknown): void 
 export class CloudRouter {
   private readonly deps: CloudRoutesDeps;
   private readonly sseClients = new Map<string, Set<SseClient>>();
+  private readonly warmRateByIp = new Map<string, number[]>();
 
   constructor(deps: CloudRoutesDeps) {
     this.deps = deps;
+  }
+
+  private checkPreviewAudioWarmRateLimit(ip: string, now = Date.now()): boolean {
+    if (this.warmRateByIp.size > 2000) {
+      const cutoff = now - PREVIEW_AUDIO_WARM_WINDOW_MS;
+      for (const [k, list] of this.warmRateByIp.entries()) {
+        const recent = list.filter((t) => t > cutoff);
+        if (recent.length === 0) this.warmRateByIp.delete(k);
+        else this.warmRateByIp.set(k, recent);
+      }
+    }
+    const cutoff = now - PREVIEW_AUDIO_WARM_WINDOW_MS;
+    const prev = (this.warmRateByIp.get(ip) ?? []).filter((t) => t > cutoff);
+    if (prev.length >= PREVIEW_AUDIO_WARM_MAX_PER_IP) {
+      this.warmRateByIp.set(ip, prev);
+      return false;
+    }
+    prev.push(now);
+    this.warmRateByIp.set(ip, prev);
+    return true;
   }
 
   broadcastJob(row: CloudJobRow): void {
@@ -235,6 +258,26 @@ export class CloudRouter {
     url: URL,
   ): Promise<boolean> {
     const isGetOrHead = method === "GET" || method === "HEAD";
+
+    // ---- Public preview-audio lazy transcode trigger ----
+    if (method === "POST" && pathname === "/api/preview-audio/warm") {
+      const clientIp = extractClientIp(req);
+      if (!this.checkPreviewAudioWarmRateLimit(clientIp)) {
+        throw this.deps.createHttpError(429, "Too many preview audio warm requests");
+      }
+      const body = await this.deps.readJsonBody<{ lxnsMusicId?: unknown }>(req, 4096);
+      const rawId = Number(body.lxnsMusicId);
+      if (!Number.isInteger(rawId) || rawId < 1 || rawId > 99_999) {
+        throw this.deps.createHttpError(400, "Invalid lxnsMusicId (expected integer 1..99999)");
+      }
+      const result = this.deps.db.requestPreviewAudioWarm(rawId);
+      this.deps.sendJson(req, res, 202, {
+        ok: true,
+        lxnsMusicId: rawId,
+        status: result.status,
+      });
+      return true;
+    }
 
     // ---- Public status ----
     if (isGetOrHead && pathname === "/api/cloud/status") {
@@ -531,6 +574,45 @@ export class CloudRouter {
               : null,
         });
         this.deps.sendJson(req, res, 200, { ok: true });
+        return true;
+      }
+
+      if (method === "POST" && pathname === "/api/internal/worker/claim-audio") {
+        const claimed = this.deps.db.claimNextPreviewAudioJob();
+        if (!claimed) {
+          res.writeHead(204);
+          res.end();
+          return true;
+        }
+        this.deps.sendJson(req, res, 200, claimed);
+        return true;
+      }
+
+      if (method === "POST" && pathname === "/api/internal/worker/complete-audio") {
+        const body = await this.deps.readJsonBody<{
+          lxnsMusicId?: unknown;
+          status?: unknown;
+          sizeBytes?: unknown;
+          error?: unknown;
+        }>(req, 16 * 1024);
+        const rawId = Number(body.lxnsMusicId);
+        if (!Number.isInteger(rawId) || rawId < 1 || rawId > 99_999) {
+          throw this.deps.createHttpError(400, "Invalid lxnsMusicId");
+        }
+        const status = body.status === "ready" ? "ready" : body.status === "failed" ? "failed" : null;
+        if (!status) {
+          throw this.deps.createHttpError(400, "Invalid status (expected 'ready' or 'failed')");
+        }
+        const row = this.deps.db.completePreviewAudioJob(rawId, {
+          status,
+          sizeBytes: typeof body.sizeBytes === "number" ? body.sizeBytes : null,
+          error: typeof body.error === "string" ? body.error : null,
+        });
+        this.deps.sendJson(req, res, 200, {
+          ok: true,
+          lxnsMusicId: row.lxns_music_id,
+          status: row.status,
+        });
         return true;
       }
 

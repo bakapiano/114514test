@@ -5,8 +5,20 @@ export const DEFAULT_PRIMARY_ASSET_BASE = (
 
 export const FALLBACK_ASSET_BASE = "https://assets2.lxns.net/maimai";
 
+export const DEFAULT_PREVIEW_AUDIO_BASE = (
+  (import.meta.env.VITE_PREVIEW_AUDIO_BASE_URL as string | undefined)?.trim() ||
+  "https://b50-audio.bakapiano.com/preview-audio"
+).replace(/\/+$/, "");
+
 const PRIMARY_COOLDOWN_MS = 60_000;
 let primaryFailedUntilMs = 0;
+
+const PREVIEW_AUDIO_COOLDOWN_MS = 60_000;
+let previewAudioFailedUntilMs = 0;
+
+export type PreviewAudioProbeStatus = "ready" | "missing" | "unavailable";
+const previewAudioProbeCache = new Map<number, PreviewAudioProbeStatus>();
+const previewAudioProbeInFlight = new Map<number, Promise<PreviewAudioProbeStatus>>();
 
 export function isPrimaryAssetHealthy(): boolean {
   if (DEFAULT_PRIMARY_ASSET_BASE === FALLBACK_ASSET_BASE) return false;
@@ -16,6 +28,92 @@ export function isPrimaryAssetHealthy(): boolean {
 export function markPrimaryAssetFailed(): void {
   if (DEFAULT_PRIMARY_ASSET_BASE === FALLBACK_ASSET_BASE) return;
   primaryFailedUntilMs = Date.now() + PRIMARY_COOLDOWN_MS;
+}
+
+export function isPreviewAudioHealthy(): boolean {
+  return Date.now() >= previewAudioFailedUntilMs;
+}
+
+export function markPreviewAudioFailed(): void {
+  previewAudioFailedUntilMs = Date.now() + PREVIEW_AUDIO_COOLDOWN_MS;
+}
+
+export function getPreviewAudioM4aUrl(lxnsMusicId: number): string {
+  return `${DEFAULT_PREVIEW_AUDIO_BASE}/${lxnsMusicId}.m4a`;
+}
+
+export function markPreviewAudioMissing(lxnsMusicId: number): void {
+  previewAudioProbeCache.set(lxnsMusicId, "missing");
+}
+
+/**
+ * Lightweight 0-byte HEAD probe against `b50-audio.bakapiano.com/preview-audio/:id.m4a`:
+ * - `200`/`206` -> `"ready"` (cached for session; uses instant HTTP 206 Range streaming)
+ * - `404` -> `"missing"` (cached for session; does NOT trip outage cooldown; triggers lazy warm + MP3 fallback)
+ * - network/timeout/`5xx`/`403`/`429` -> `"unavailable"` (trips 60s outage circuit breaker)
+ */
+export async function probePreviewAudioM4a(
+  lxnsMusicId: number,
+  signal?: AbortSignal,
+): Promise<PreviewAudioProbeStatus> {
+  if (signal?.aborted) return "unavailable";
+  const cached = previewAudioProbeCache.get(lxnsMusicId);
+  if (cached === "missing") return "missing";
+  if (cached === "ready") {
+    return isPreviewAudioHealthy() ? "ready" : "unavailable";
+  }
+  if (!isPreviewAudioHealthy()) {
+    return "unavailable";
+  }
+
+  const existing = previewAudioProbeInFlight.get(lxnsMusicId);
+  if (existing) {
+    if (!signal) return existing;
+    return new Promise<PreviewAudioProbeStatus>((resolve) => {
+      const onAbort = () => resolve("unavailable");
+      signal.addEventListener("abort", onAbort, { once: true });
+      void existing.then((st) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(signal.aborted ? "unavailable" : st);
+      });
+    });
+  }
+
+  const task = (async (): Promise<PreviewAudioProbeStatus> => {
+    const url = getPreviewAudioM4aUrl(lxnsMusicId);
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(url, { method: "HEAD", signal: controller.signal });
+      if (res.ok || res.status === 206) {
+        previewAudioProbeCache.set(lxnsMusicId, "ready");
+        return "ready";
+      }
+      if (res.status === 404) {
+        previewAudioProbeCache.set(lxnsMusicId, "missing");
+        return "missing";
+      }
+      markPreviewAudioFailed();
+      return "unavailable";
+    } catch {
+      markPreviewAudioFailed();
+      return "unavailable";
+    } finally {
+      globalThis.clearTimeout(timer);
+      previewAudioProbeInFlight.delete(lxnsMusicId);
+    }
+  })();
+
+  previewAudioProbeInFlight.set(lxnsMusicId, task);
+  if (!signal) return task;
+  return new Promise<PreviewAudioProbeStatus>((resolve) => {
+    const onAbort = () => resolve("unavailable");
+    signal.addEventListener("abort", onAbort, { once: true });
+    void task.then((st) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(signal.aborted ? "unavailable" : st);
+    });
+  });
 }
 
 export function isPrimaryAssetUrl(url: string): boolean {

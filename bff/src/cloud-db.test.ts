@@ -583,4 +583,50 @@ describe("CloudDb queue, quotas, leases, download limits & EdgeScript signing", 
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("handles preview_audio_jobs dedupe, 10-min failed cooldown, atomic claim, stale recovery, and complete", () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const t0 = 1_750_000_000_000;
+
+      // 1st warm enqueues; 2nd warm dedupes
+      const w1 = db.requestPreviewAudioWarm(1814, t0);
+      assert.deepEqual(w1, { status: "queued", enqueued: true });
+      const w2 = db.requestPreviewAudioWarm(1814, t0 + 1000);
+      assert.deepEqual(w2, { status: "queued", enqueued: false });
+
+      // Enqueue a second song and claim in FIFO order
+      db.requestPreviewAudioWarm(2025, t0 + 2000);
+      const c1 = db.claimNextPreviewAudioJob(t0 + 3000);
+      assert.deepEqual(c1, { lxnsMusicId: 1814, attempts: 1 });
+      // Warm while running -> no-op
+      assert.deepEqual(db.requestPreviewAudioWarm(1814, t0 + 4000), { status: "running", enqueued: false });
+
+      const c2 = db.claimNextPreviewAudioJob(t0 + 5000);
+      assert.deepEqual(c2, { lxnsMusicId: 2025, attempts: 1 });
+      assert.equal(db.claimNextPreviewAudioJob(t0 + 6000), null);
+
+      // Complete 1814 as ready -> subsequent warm is no-op
+      const r1 = db.completePreviewAudioJob(1814, { status: "ready", sizeBytes: 1_656_843 }, t0 + 7000);
+      assert.equal(r1.status, "ready");
+      assert.equal(r1.size_bytes, 1_656_843);
+      assert.deepEqual(db.requestPreviewAudioWarm(1814, t0 + 8000), { status: "ready", enqueued: false });
+
+      // Fail 2025 -> stays failed during 10-min cooldown, retries after 10 min
+      db.completePreviewAudioJob(2025, { status: "failed", error: "upstream 502" }, t0 + 9000);
+      assert.deepEqual(db.requestPreviewAudioWarm(2025, t0 + 9000 + 60_000), { status: "failed", enqueued: false });
+      assert.deepEqual(db.requestPreviewAudioWarm(2025, t0 + 9000 + 10 * 60_000 + 1), {
+        status: "queued",
+        enqueued: true,
+      });
+
+      // Stale running job recovery after 5 min
+      const c3 = db.claimNextPreviewAudioJob(t0 + 9000 + 10 * 60_000 + 100);
+      assert.deepEqual(c3, { lxnsMusicId: 2025, attempts: 2 });
+      const c3Recovered = db.claimNextPreviewAudioJob(t0 + 9000 + 10 * 60_000 + 6 * 60_000);
+      assert.deepEqual(c3Recovered, { lxnsMusicId: 2025, attempts: 3 });
+    } finally {
+      cleanup();
+    }
+  });
 });

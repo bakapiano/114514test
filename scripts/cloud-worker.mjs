@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import https from "node:https";
 import { arch, cpus, hostname, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -49,15 +49,28 @@ const CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.CLOUD_WORKER_CONC
 const REQUESTED_ENCODER = process.env.CLOUD_WORKER_ENCODER?.trim() || "auto";
 const FFMPEG_PRESET = process.env.CLOUD_WORKER_PRESET?.trim() || "veryfast";
 const POLL_MS = Math.max(1000, Number(process.env.CLOUD_WORKER_POLL_MS || 3000));
+const AUDIO_POLL_MS = Math.max(2000, Number(process.env.CLOUD_WORKER_AUDIO_POLL_MS || 5000));
+const AUDIO_FETCH_SPACING_MS = Math.max(2000, Number(process.env.CLOUD_WORKER_AUDIO_FETCH_SPACING_MS || 2000));
 const HEARTBEAT_MS = Math.max(5000, Number(process.env.CLOUD_WORKER_HEARTBEAT_MS || 15000));
 const PROGRESS_INTERVAL_MS = Math.max(1500, Number(process.env.CLOUD_WORKER_PROGRESS_MS || 3000));
 const LEASE_MS = Math.max(30000, Number(process.env.CLOUD_WORKER_LEASE_MS || 90000));
 const TMP_ROOT = process.env.CLOUD_WORKER_TMP_DIR?.trim() || "/tmp/b50-cloud-jobs";
 const MAX_LOGS = 120;
+const FFMPEG_BIN =
+  platform() === "darwin" && existsSync("/opt/homebrew/bin/ffmpeg")
+    ? "/opt/homebrew/bin/ffmpeg"
+    : "ffmpeg";
 
 let resolvedEncoder = "libx264";
+let resolvedAudioCodec = "aac";
 let shuttingDown = false;
 let currentJobId = null;
+let audioWorkerBusy = false;
+let lastRemoteAudioFetchMs = 0;
+/** @type {number[]} */
+const postJobAudioQueue = [];
+/** @type {Set<number>} */
+const postJobAudioQueuedSet = new Set();
 /** @type {AbortController | null} */
 let activeJobAbortController = null;
 /** @type {Set<import("node:child_process").ChildProcess>} */
@@ -187,6 +200,16 @@ async function detectEncoder() {
   return "libx264";
 }
 
+async function detectAudioCodec() {
+  if (platform() === "darwin") {
+    const res = await execCapture(FFMPEG_BIN, ["-hide_banner", "-encoders"], 5000);
+    if (res.code === 0 && /\baac_at\b/.test(res.stdout)) {
+      return "aac_at";
+    }
+  }
+  return "aac";
+}
+
 // ---------------------------------------------------------------------------
 // BFF Internal Worker HTTP Client
 // ---------------------------------------------------------------------------
@@ -271,11 +294,59 @@ function sanitizeDownloadFilename(rawName) {
   return stem.toLowerCase().startsWith("b50") ? `${stem}.mp4` : `b50-${stem}.mp4`;
 }
 
-function uploadFileToOssOnce({ localPath, objectKey, downloadFilename }) {
+function ossHeadObject(objectKey) {
+  return new Promise((resolvePromise, reject) => {
+    const cleanKey = objectKey.replace(/^\/+/, "");
+    const dateStr = new Date().toUTCString();
+    const canonicalResource = `/${OSS_BUCKET}/${cleanKey}`;
+    const stringToSign = `HEAD\n\n\n${dateStr}\n${canonicalResource}`;
+    const signature = createHmac("sha1", OSS_ACCESS_KEY_SECRET)
+      .update(stringToSign, "utf8")
+      .digest("base64");
+
+    const encodedPath = `/${cleanKey
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/")}`;
+
+    const req = https.request(
+      {
+        hostname: `${OSS_BUCKET}.${OSS_ENDPOINT_HOST}`,
+        port: 443,
+        path: encodedPath,
+        method: "HEAD",
+        headers: {
+          Date: dateStr,
+          Authorization: `OSS ${OSS_ACCESS_KEY_ID}:${signature}`,
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => {
+          if (res.statusCode === 200) {
+            resolvePromise({
+              exists: true,
+              sizeBytes: Number(res.headers["content-length"] || 0),
+            });
+          } else if (res.statusCode === 404) {
+            resolvePromise({ exists: false, sizeBytes: 0 });
+          } else {
+            reject(new Error(`OSS HEAD ${cleanKey} HTTP ${res.statusCode}`));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error(`OSS HEAD ${cleanKey} timed out`)));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function uploadFileToOssOnce({ localPath, objectKey, downloadFilename, contentType = "video/mp4", cacheControl }) {
   return new Promise(async (resolvePromise, reject) => {
     try {
       const info = await stat(localPath);
-      const contentType = "video/mp4";
       const dateStr = new Date().toUTCString();
       const canonicalResource = `/${OSS_BUCKET}/${objectKey.replace(/^\/+/, "")}`;
       const stringToSign = `PUT\n\n${contentType}\n${dateStr}\n${canonicalResource}`;
@@ -289,19 +360,26 @@ function uploadFileToOssOnce({ localPath, objectKey, downloadFilename }) {
         .map((seg) => encodeURIComponent(seg))
         .join("/")}`;
 
+      const headers = {
+        Date: dateStr,
+        "Content-Type": contentType,
+        "Content-Length": info.size,
+        Authorization: `OSS ${OSS_ACCESS_KEY_ID}:${signature}`,
+      };
+      if (downloadFilename) {
+        headers["Content-Disposition"] = `attachment; filename="${downloadFilename}"`;
+      }
+      if (cacheControl) {
+        headers["Cache-Control"] = cacheControl;
+      }
+
       const req = https.request(
         {
           hostname: `${OSS_BUCKET}.${OSS_ENDPOINT_HOST}`,
           port: 443,
           path: encodedPath,
           method: "PUT",
-          headers: {
-            Date: dateStr,
-            "Content-Type": contentType,
-            "Content-Length": info.size,
-            "Content-Disposition": `attachment; filename="${downloadFilename}"`,
-            Authorization: `OSS ${OSS_ACCESS_KEY_ID}:${signature}`,
-          },
+          headers,
           timeout: 180_000,
         },
         (res) => {
@@ -765,6 +843,9 @@ async function processJob(claimPayload) {
     log(
       `Completed job ${jobId} -> oss://${OSS_BUCKET}/${objectKey} (${(uploadRes.sizeBytes / (1024 * 1024)).toFixed(1)} MB, ${((Date.now() - t0) / 1000).toFixed(1)}s)`,
     );
+
+    // Bonus: enqueue cached songs from this job for idle preview-audio M4A backfill (0 remote fetches)
+    enqueuePostJobCachedAudio(b50);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     if (ctx.cancelled) {
@@ -800,6 +881,251 @@ async function processJob(claimPayload) {
 }
 
 // ---------------------------------------------------------------------------
+// Background Lazy Preview-Audio M4A Transcoder (nice -n 15, strictly serial)
+// ---------------------------------------------------------------------------
+
+function enqueuePostJobCachedAudio(b50) {
+  const entries = [...(b50.b35 || []), ...(b50.b15 || [])].filter((e) => !e.hidden);
+  for (const entry of entries) {
+    const id = Number(entry.lxnsMusicId) || Number(entry.musicId) % 10000;
+    if (!Number.isInteger(id) || id <= 0 || id > 99999) continue;
+    if (postJobAudioQueuedSet.has(id)) continue;
+    postJobAudioQueuedSet.add(id);
+    postJobAudioQueue.push(id);
+  }
+}
+
+async function ensureCachedMusicMp3Polite(lxnsMusicId, allowRemoteFetch) {
+  const musicDir = join(WORKER_ROOT, ".cache", "music");
+  await mkdir(musicDir, { recursive: true });
+  const cachePath = join(musicDir, `${lxnsMusicId}.mp3`);
+  try {
+    const info = await stat(cachePath);
+    if (info.size > 1000) return { path: cachePath, fromCache: true };
+  } catch {
+    // not cached yet
+  }
+
+  if (!allowRemoteFetch) {
+    return null;
+  }
+
+  // Enforce >= 2s spacing between remote MP3 fetches so upstream mirrors are never hammered
+  const now = Date.now();
+  const waitMs = lastRemoteAudioFetchMs + AUDIO_FETCH_SPACING_MS - now;
+  if (waitMs > 0) {
+    await sleep(waitMs);
+  }
+  if (shuttingDown) return null;
+  lastRemoteAudioFetchMs = Date.now();
+
+  const candidates = [
+    ...(isB50CdnHealthy()
+      ? [{ url: `${B50_CDN_BASE}/music/${lxnsMusicId}.mp3`, isPrimaryCdn: true, timeoutMs: 25_000 }]
+      : []),
+    { url: `https://assets2.lxns.net/maimai/music/${lxnsMusicId}.mp3`, isPrimaryCdn: false, timeoutMs: 35_000 },
+  ];
+
+  let lastStatus = "network_error";
+  for (const candidate of candidates) {
+    try {
+      const headers = {
+        "User-Agent": "maimai-b50-video-studio/1.0",
+        ...(candidate.isPrimaryCdn ? { Referer: B50_CDN_REFERER } : {}),
+      };
+      const res = await fetch(candidate.url, {
+        headers,
+        signal: AbortSignal.timeout(candidate.timeoutMs),
+      });
+      if (!res.ok) {
+        lastStatus = `HTTP ${res.status}`;
+        if (candidate.isPrimaryCdn && res.status !== 404) {
+          tripB50CdnCooldown();
+        }
+        continue;
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 1000) {
+        if (candidate.isPrimaryCdn) {
+          b50CdnCooldownUntil = 0;
+        }
+        const tmpMp3 = `${cachePath}.tmp.${process.pid}.${Date.now()}`;
+        await writeFile(tmpMp3, buf);
+        await rename(tmpMp3, cachePath);
+        return { path: cachePath, fromCache: false };
+      }
+    } catch (err) {
+      lastStatus = err instanceof Error ? err.message : String(err);
+      if (candidate.isPrimaryCdn) {
+        tripB50CdnCooldown();
+      }
+    }
+  }
+  throw new Error(`Failed to fetch music/${lxnsMusicId}.mp3 (${lastStatus})`);
+}
+
+function transcodeMp3ToFaststartM4a(mp3Path, outM4aPath) {
+  return new Promise((resolvePromise, reject) => {
+    const ffArgs = [
+      "-y",
+      "-v",
+      "error",
+      "-i",
+      mp3Path,
+      "-vn",
+      "-c:a",
+      resolvedAudioCodec,
+      "-b:a",
+      "96k",
+      "-movflags",
+      "+faststart",
+      outM4aPath,
+    ];
+    const useNice = platform() !== "win32";
+    const cmd = useNice ? "nice" : FFMPEG_BIN;
+    const args = useNice ? ["-n", "15", FFMPEG_BIN, ...ffArgs] : ffArgs;
+
+    const proc = spawn(cmd, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    activeChildren.add(proc);
+    let stderr = "";
+    proc.stderr?.on("data", (d) => {
+      stderr = (stderr + d.toString("utf8")).slice(-800);
+    });
+    const timer = setTimeout(() => {
+      killChild(proc);
+      reject(new Error("Audio transcode timed out after 90s"));
+    }, 90_000);
+    timer.unref();
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      activeChildren.delete(proc);
+      reject(err);
+    });
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      activeChildren.delete(proc);
+      if (code === 0) {
+        resolvePromise();
+      } else {
+        reject(new Error(`ffmpeg ${resolvedAudioCodec} exited ${code}: ${stderr.trim()}`));
+      }
+    });
+  });
+}
+
+async function ensurePreviewAudioOnOss(lxnsMusicId, { allowRemoteFetch }) {
+  const objectKey = `preview-audio/${lxnsMusicId}.m4a`;
+  const existing = await ossHeadObject(objectKey);
+  if (existing.exists && existing.sizeBytes > 1000) {
+    return { status: "already_exists", sizeBytes: existing.sizeBytes };
+  }
+
+  const mp3Info = await ensureCachedMusicMp3Polite(lxnsMusicId, allowRemoteFetch);
+  if (!mp3Info) {
+    return { status: "skipped_not_cached", sizeBytes: 0 };
+  }
+
+  const tmpM4a = join(TMP_ROOT, `preview-audio-${lxnsMusicId}-${Date.now()}.m4a`);
+  try {
+    await transcodeMp3ToFaststartM4a(mp3Info.path, tmpM4a);
+    const uploadRes = await uploadFileToOssWithRetry(
+      {
+        localPath: tmpM4a,
+        objectKey,
+        contentType: "audio/mp4",
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+      () => shuttingDown,
+    );
+    return {
+      status: "uploaded",
+      sizeBytes: uploadRes.sizeBytes,
+      fromCache: mp3Info.fromCache,
+    };
+  } finally {
+    await rm(tmpM4a, { force: true }).catch(() => {});
+  }
+}
+
+async function pollLazyAudioOnce() {
+  if (shuttingDown || currentJobId || audioWorkerBusy) return;
+  audioWorkerBusy = true;
+  try {
+    // 1. Prioritize explicit on-demand lazy transcode requests from BFF
+    let claimedId = null;
+    try {
+      const { status, data } = await postWorkerJson("/internal/worker/claim-audio", {
+        workerId: WORKER_ID,
+      });
+      if (status === 200) {
+        const rawId = data?.lxnsMusicId ?? data?.job?.lxnsMusicId;
+        if (Number.isInteger(Number(rawId)) && Number(rawId) > 0) {
+          claimedId = Number(rawId);
+        }
+      }
+    } catch (err) {
+      logWarn(`Audio claim poll error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (claimedId !== null) {
+      const t0 = Date.now();
+      try {
+        const res = await ensurePreviewAudioOnOss(claimedId, { allowRemoteFetch: true });
+        await postWorkerJson("/internal/worker/complete-audio", {
+          workerId: WORKER_ID,
+          lxnsMusicId: claimedId,
+          status: "ready",
+          sizeBytes: res.sizeBytes,
+        });
+        log(
+          `[PreviewAudio] #${claimedId} -> ready (${res.status}, ${(res.sizeBytes / 1024).toFixed(0)} KB, ${((Date.now() - t0) / 1000).toFixed(2)}s)`,
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        logWarn(`[PreviewAudio] #${claimedId} failed: ${errMsg}`);
+        try {
+          await postWorkerJson("/internal/worker/complete-audio", {
+            workerId: WORKER_ID,
+            lxnsMusicId: claimedId,
+            status: "failed",
+            error: errMsg.slice(0, 500),
+          });
+        } catch (reportErr) {
+          logWarn(
+            `[PreviewAudio] Failed to report failure for #${claimedId}: ${reportErr instanceof Error ? reportErr.message : String(reportErr)}`,
+          );
+        }
+      }
+      return;
+    }
+
+    // 2. When completely idle, opportunistically backfill locally-cached songs from recent video jobs (0 remote fetches)
+    if (postJobAudioQueue.length > 0 && !currentJobId && !shuttingDown) {
+      const nextId = postJobAudioQueue.shift();
+      if (nextId !== undefined) {
+        try {
+          const res = await ensurePreviewAudioOnOss(nextId, { allowRemoteFetch: false });
+          if (res.status === "uploaded") {
+            log(
+              `[PreviewAudio] Backfilled cached #${nextId} -> preview-audio/${nextId}.m4a (${(res.sizeBytes / 1024).toFixed(0)} KB)`,
+            );
+          }
+        } catch (err) {
+          logWarn(
+            `[PreviewAudio] Backfill #${nextId} skipped: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+  } finally {
+    audioWorkerBusy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Main Daemon Loop & Graceful Shutdown
 // ---------------------------------------------------------------------------
 
@@ -819,13 +1145,21 @@ async function main() {
   log(`Starting B50 Cloud Worker id=${WORKER_ID} root=${WORKER_ROOT} bff=${BFF_BASE_URL} oss=${OSS_BUCKET}.${OSS_ENDPOINT_HOST}`);
   await mkdir(TMP_ROOT, { recursive: true });
   resolvedEncoder = await detectEncoder();
-  log(`Hardware encoder ready: ${resolvedEncoder} (concurrency=${CONCURRENCY}, cpus=${cpus().length})`);
+  resolvedAudioCodec = await detectAudioCodec();
+  log(`Hardware encoder ready: ${resolvedEncoder} (concurrency=${CONCURRENCY}, cpus=${cpus().length}, audioCodec=${resolvedAudioCodec})`);
 
   await sendHeartbeat();
   const hbTimer = setInterval(() => {
     if (!shuttingDown) void sendHeartbeat();
   }, HEARTBEAT_MS);
   hbTimer.unref();
+
+  const audioTimer = setInterval(() => {
+    if (!shuttingDown && !currentJobId && !audioWorkerBusy) {
+      void pollLazyAudioOnce();
+    }
+  }, AUDIO_POLL_MS);
+  audioTimer.unref();
 
   while (!shuttingDown) {
     try {
@@ -846,6 +1180,7 @@ async function main() {
   }
 
   clearInterval(hbTimer);
+  clearInterval(audioTimer);
   log("Worker exited cleanly.");
 }
 

@@ -744,6 +744,7 @@ async function handleRequest(
 
   if (
     pathname === "/api/cloud/status" ||
+    pathname === "/api/preview-audio/warm" ||
     pathname.startsWith("/api/cloud-jobs") ||
     pathname.startsWith("/api/internal/worker/")
   ) {

@@ -206,6 +206,7 @@ export interface StudioAdapter {
   getDivingFishEndpoint(): string;
   getLxnsBestsEndpoint(): string;
   getOAuthRedirectUri(): string;
+  warmPreviewAudio(lxnsMusicId: number): void;
 
   exchangeGitHubOAuth(code: string, redirectUri: string): Promise<OAuthExchangeResult>;
   uploadSnapshot(b50: B50Data): Promise<SnapshotUploadResult>;
@@ -242,6 +243,8 @@ export interface StudioAdapter {
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
+
+const warmedPreviewAudioIds = new Set<number>();
 
 function toNullableFiniteNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -385,6 +388,19 @@ function createAdapter(config: {
         return `${origin}${pathname}`;
       }
       return `${origin}${pathname}`;
+    },
+
+    warmPreviewAudio(lxnsMusicId: number): void {
+      const id = Math.floor(Number(lxnsMusicId));
+      if (!Number.isFinite(id) || id < 1 || id > 99999) return;
+      if (warmedPreviewAudioIds.has(id)) return;
+      warmedPreviewAudioIds.add(id);
+      void fetch(`${bffBase}/preview-audio/warm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lxnsMusicId: id }),
+        keepalive: true,
+      }).catch(() => {});
     },
 
     async exchangeGitHubOAuth(code: string, redirectUri: string): Promise<OAuthExchangeResult> {
