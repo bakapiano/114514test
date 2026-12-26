@@ -81,14 +81,19 @@ export function getJacketFallbackUrls(
 export async function fetchAssetWithFallback(
   relativePath: string,
   timeoutMs = 10_000,
+  signal?: AbortSignal,
 ): Promise<Response | null> {
+  if (signal?.aborted) return null;
   const cleanPath = relativePath.replace(/^\/+/, "");
   const bases = getOrderedAssetBases();
 
   for (let i = 0; i < bases.length; i++) {
+    if (signal?.aborted) return null;
     const base = bases[i];
     const url = `${base}/${cleanPath}`;
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, { signal: controller.signal });
@@ -99,11 +104,15 @@ export async function fetchAssetWithFallback(
         markPrimaryAssetFailed();
       }
     } catch {
+      if (signal?.aborted) {
+        return null;
+      }
       if (i === 0 && base === DEFAULT_PRIMARY_ASSET_BASE) {
         markPrimaryAssetFailed();
       }
     } finally {
       globalThis.clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
     }
   }
   return null;
